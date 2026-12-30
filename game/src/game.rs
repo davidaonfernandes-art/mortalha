@@ -656,14 +656,28 @@ impl Game {
             return;
         };
 
+        // Só a picareta mantém o progresso de mineração entre quadros; qualquer
+        // outro item (ou soltar o botão) cancela a mineração em andamento.
+        if def.kind != "pickaxe" {
+            self.player.mining = None;
+            self.player.mine_progress = 0.0;
+        }
+
         match def.kind.as_str() {
             "pickaxe" => {
-                self.player.mining = None;
-                self.player.mine_progress = 0.0;
+                // Importante: NÃO zerar mining/mine_progress aqui antes de tentar
+                // minerar — o try_mine zera o progresso sempre que o tile alvo muda,
+                // então zerar a cada quadro impedia o bloco de quebrar.
                 if c.primary {
                     if let Some((mx, my)) = c.mouse_world {
                         self.try_mine(dt, mx, my, def.power);
+                    } else {
+                        self.player.mining = None;
+                        self.player.mine_progress = 0.0;
                     }
+                } else {
+                    self.player.mining = None;
+                    self.player.mine_progress = 0.0;
                 }
             }
             "sword" => {
@@ -1574,14 +1588,14 @@ mod tests {
 
     #[test]
     fn minerar_derruba_item() {
+        // Segurar o botão esquerdo com a picareta deve quebrar o bloco ao longo
+        // de vários quadros (regressão: o progresso era zerado a cada quadro).
         let mut g = new_game(77);
         for _ in 0..40 {
             g.update(1.0 / 60.0, &Controls::default());
         }
-        // procura um bloco de terra logo abaixo dos pés
         let tx = (g.player.cx() / TILE).floor() as i32;
         let ty = (g.player.feet() / TILE).floor() as i32 + 1;
-        // cava até achar terra/pedra
         let mut target = (tx, ty);
         for d in 1..6 {
             let t = g.world.tile_i(tx, ty + d);
@@ -1592,13 +1606,49 @@ mod tests {
         }
         let before = g.inv.count("dirt");
         let n_before = g.world.tile_i(target.0, target.1);
-        if tile_def(n_before).drop == "dirt" && tile_def(n_before).min_power <= 1.0 {
-            g.break_tile(target.0, target.1);
-            assert_eq!(g.world.tile_i(target.0, target.1), AIR);
-            // item vai para o inventário ou cai no chão
-            let total = g.inv.count("dirt") + g.drops.iter().filter(|d| d.item == "dirt").map(|d| d.count).sum::<u32>();
-            assert_eq!(total, before + 1);
+        assert!(tile_def(n_before).mineable, "bloco alvo deve ser minerável: {:?}", tile_def(n_before).name);
+        let maze = ((target.0 as f32 + 0.5) * TILE, (target.1 as f32 + 0.5) * TILE);
+        let hold = Controls {
+            primary: true,
+            mouse_world: Some(maze),
+            ..Default::default()
+        };
+        for _ in 0..120 {
+            g.update(1.0 / 60.0, &hold);
+            if g.world.tile_i(target.0, target.1) == AIR {
+                break;
+            }
         }
+        assert_eq!(g.world.tile_i(target.0, target.1), AIR, "o bloco deve quebrar segurando o botão");
+        let total = g.inv.count("dirt") + g.drops.iter().filter(|d| d.item == "dirt").map(|d| d.count).sum::<u32>();
+        assert_eq!(total, before + 1);
+        // soltar o botão zera o progresso
+        g.update(1.0 / 60.0, &Controls::default());
+        assert_eq!(g.player.mine_progress, 0.0);
+        assert!(g.player.mining.is_none());
+    }
+
+    #[test]
+    fn trocar_de_item_cancela_mineracao() {
+        let mut g = new_game(77);
+        for _ in 0..40 {
+            g.update(1.0 / 60.0, &Controls::default());
+        }
+        let tx = (g.player.cx() / TILE).floor() as i32;
+        let ty = (g.player.feet() / TILE).floor() as i32 + 1;
+        let maze = ((tx as f32 + 0.5) * TILE, (ty as f32 + 0.5) * TILE);
+        let hold = Controls {
+            primary: true,
+            mouse_world: Some(maze),
+            ..Default::default()
+        };
+        g.update(1.0 / 60.0, &hold);
+        assert!(g.player.mine_progress > 0.0 || g.player.mining.is_some());
+        // troca para a espada: mineração é cancelada
+        g.selected = 1;
+        g.update(1.0 / 60.0, &hold);
+        assert!(g.player.mining.is_none());
+        assert_eq!(g.player.mine_progress, 0.0);
     }
 
     #[test]
