@@ -1,0 +1,15 @@
+# Build do Rust
+/launcher/target/
+/target/
+
+# Python
+__pycache__/
+*.pyc
+
+# Arquivos locais / temporários
+*.log
+*.tmp
+.DS_Store
+/dist/
+/out/
+/tmp/
