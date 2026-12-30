@@ -1,0 +1,28 @@
+[package]
+name = "mortalha"
+version = "0.1.0"
+edition = "2021"
+description = "Mortalha — jogo de aventura e sobrevivência 2D em pixel art (Rust + Lua)"
+license = "MIT"
+rust-version = "1.80"
+
+[[bin]]
+name = "mortalha"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.32.3", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+mlua = { version = "0.12.3", features = ["lua54", "vendored", "serialize"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true

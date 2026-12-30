@@ -1,0 +1,1101 @@
+//! Mortalha — jogo (Rust + Lua).
+//! Ponto de entrada: linha de comando, janela (eframe/egui), laço principal,
+//! entrada do jogador e modo de captura de telas (`--capture <dir>`).
+
+mod data;
+mod game;
+mod inventory;
+mod render;
+mod save;
+mod sprites;
+mod theme;
+mod ui;
+mod world;
+
+use game::{Controls, Game};
+use render::Camera;
+use sprites::Atlas;
+use std::path::PathBuf;
+use std::time::Instant;
+use ui::{Dialogue, UiState};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const GAME_TITLE: &str = "Mortalha";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Linha de comando
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Default)]
+struct Args {
+    help: bool,
+    version: bool,
+    capture_dir: Option<PathBuf>,
+    seed: Option<u64>,
+    save_dir: Option<PathBuf>,
+    error: Option<String>,
+}
+
+fn help_text() -> String {
+    format!(
+        "Mortalha {VERSION} — jogo de aventura e sobrevivência 2D (Rust + Lua)\n\
+         \n\
+         USO:\n\
+         \x20 mortalha [OPÇÕES]\n\
+         \n\
+         OPÇÕES:\n\
+         \x20 -h, --help            mostra esta ajuda e sai\n\
+         \x20 -V, --version         mostra a versão e sai\n\
+         \x20 --capture <dir>       gera capturas de tela automaticamente em <dir> e sai\n\
+         \x20 --seed <n>            semente do mundo no modo de captura (padrão: 2024)\n\
+         \x20 --save-dir <dir>      diretório de saves (ou variável MORTALHA_SAVE_DIR)\n\
+         \n\
+         CONTROLES:\n\
+         \x20 A / D ou setas         andar\n\
+         \x20 Espaço / W / seta cima pular\n\
+         \x20 Mouse esquerdo         minerar (picareta), atacar (espada) ou usar (poção/cristal)\n\
+         \x20 Mouse direito          colocar bloco ou tocha\n\
+         \x20 1–0 / roda do mouse    selecionar item do atalho\n\
+         \x20 I / Tab                inventário e criação\n\
+         \x20 E                      conversar / abrir baú / avançar diálogo\n\
+         \x20 F5                     salvar rapidamente\n\
+         \x20 Esc                    pausar / fechar janelas\n\
+         \n\
+         SAVES:\n\
+         \x20 $MORTALHA_SAVE_DIR  →  $MORTALHA_HOME/data/save  →  ~/.local/share/mortalha/save\n"
+    )
+}
+
+fn parse_args<I: IntoIterator<Item = String>>(it: I) -> Args {
+    let mut a = Args::default();
+    let mut it = it.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "-h" | "--help" => a.help = true,
+            "-V" | "--version" => a.version = true,
+            "--capture" => match it.next() {
+                Some(v) if !v.starts_with("--") => a.capture_dir = Some(PathBuf::from(v)),
+                _ => a.error = Some("--capture exige um diretório".into()),
+            },
+            "--seed" => match it.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(v) => a.seed = Some(v),
+                None => a.error = Some("--seed exige um número inteiro".into()),
+            },
+            "--save-dir" => match it.next() {
+                Some(v) if !v.starts_with("--") => a.save_dir = Some(PathBuf::from(v)),
+                _ => a.error = Some("--save-dir exige um diretório".into()),
+            },
+            other => {
+                if other.starts_with("--capture=") {
+                    a.capture_dir = Some(PathBuf::from(&other["--capture=".len()..]));
+                } else if other.starts_with("--seed=") {
+                    match other["--seed=".len()..].parse::<u64>() {
+                        Ok(v) => a.seed = Some(v),
+                        Err(_) => a.error = Some("--seed exige um número inteiro".into()),
+                    }
+                } else if other.starts_with("--save-dir=") {
+                    a.save_dir = Some(PathBuf::from(&other["--save-dir=".len()..]));
+                } else {
+                    a.error = Some(format!("opção desconhecida: {other} (use --help)"));
+                }
+            }
+        }
+    }
+    a
+}
+
+fn main() {
+    let args = parse_args(std::env::args().skip(1));
+    if let Some(err) = &args.error {
+        eprintln!("erro: {err}");
+        std::process::exit(2);
+    }
+    if args.help {
+        print!("{}", help_text());
+        return;
+    }
+    if args.version {
+        println!("mortalha {VERSION}");
+        return;
+    }
+    if let Some(dir) = &args.save_dir {
+        std::env::set_var("MORTALHA_SAVE_DIR", dir);
+    }
+    if let Err(e) = run_gui(args) {
+        eprintln!("erro: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run_gui(args: Args) -> Result<(), String> {
+    let capture_dir = args.capture_dir.clone();
+    let capture_seed = args.seed.unwrap_or(2024);
+
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title(GAME_TITLE)
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([960.0, 600.0])
+        .with_resizable(true)
+        .with_app_id("mortalha");
+    if capture_dir.is_some() {
+        viewport = viewport.with_position([0.0, 0.0]);
+    }
+
+    let native_options = eframe::NativeOptions {
+        viewport,
+        centered: capture_dir.is_none(),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        GAME_TITLE,
+        native_options,
+        Box::new(move |cc| {
+            let app = App::new(&cc.egui_ctx, capture_dir, capture_seed);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| format!("falha ao abrir a janela: {e}"))?;
+    Ok(())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Modo de captura de tela
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapStage {
+    Menu,
+    StartNew,
+    Gameplay,
+    InventoryPrep,
+    DialoguePrep,
+    HellPrep,
+    CavePrep,
+    PausePrep,
+    Done,
+}
+
+struct Capture {
+    dir: PathBuf,
+    seed: u64,
+    stage: CapStage,
+    entered: f32,
+    shot_pending: bool,
+    pending_name: Option<&'static str>,
+    after_shot: Option<CapStage>,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Aplicação
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Menu,
+    Playing,
+}
+
+struct App {
+    atlas: Atlas,
+    screen: Screen,
+    game: Option<Game>,
+    cam: Option<Camera>,
+    ui_state: UiState,
+    seed_input: String,
+    menu_error: Option<String>,
+    save_dir: PathBuf,
+    has_save: bool,
+    save_summary: Option<String>,
+    time: f32,
+    last: Instant,
+    capture: Option<Capture>,
+    capture_controls: Option<Controls>,
+}
+
+fn make_dialogue(g: &Game, npc_idx: usize) -> Option<Dialogue> {
+    let npc = g.npcs.get(npc_idx)?;
+    let def = g.data.npc(&npc.id)?;
+    let mut lines: Vec<String> = Vec::new();
+    if !def.greeting.is_empty() {
+        lines.push(def.greeting.clone());
+    }
+    lines.extend(def.dialogue.iter().cloned());
+    if lines.is_empty() {
+        lines.push("...".into());
+    }
+    Some(Dialogue {
+        npc_id: def.id.clone(),
+        npc_name: def.name.clone(),
+        lines,
+        line: 0,
+        char_t: 0.0,
+    })
+}
+
+impl App {
+    fn new(ctx: &eframe::egui::Context, capture_dir: Option<PathBuf>, capture_seed: u64) -> Self {
+        theme::setup(ctx);
+        let atlas = Atlas::build(ctx);
+        let save_dir = save::save_dir();
+        let mut app = App {
+            atlas,
+            screen: Screen::Menu,
+            game: None,
+            cam: None,
+            ui_state: UiState::default(),
+            seed_input: String::new(),
+            menu_error: None,
+            save_dir,
+            has_save: false,
+            save_summary: None,
+            time: 0.0,
+            last: Instant::now(),
+            capture: capture_dir.map(|dir| Capture {
+                dir,
+                seed: capture_seed,
+                stage: CapStage::Menu,
+                entered: 0.0,
+                shot_pending: false,
+                pending_name: None,
+                after_shot: None,
+            }),
+            capture_controls: None,
+        };
+        app.refresh_save_info();
+        app
+    }
+
+    fn refresh_save_info(&mut self) {
+        let path = save::save_file(&self.save_dir);
+        if !path.exists() {
+            self.has_save = false;
+            self.save_summary = None;
+            return;
+        }
+        match save::load_game(&self.save_dir) {
+            Ok(Some(g)) => {
+                self.has_save = true;
+                self.save_summary = Some(format!(
+                    "Dia {}  ·  Vida {}/{}  ·  {} abates",
+                    g.world.day,
+                    g.player.hp.ceil().max(0.0) as i32,
+                    g.player.max_hp,
+                    g.stats.enemies_killed
+                ));
+            }
+            Ok(None) => {
+                self.has_save = false;
+                self.save_summary = None;
+            }
+            Err(_) => {
+                // save corrompido: mantém o botão Continuar para que o erro apareça ao carregar
+                self.has_save = true;
+                self.save_summary = Some("Save encontrado (pode estar corrompido)".into());
+            }
+        }
+    }
+
+    fn snap_camera(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(g) = self.game.as_ref() {
+            let rect = ctx.screen_rect();
+            self.cam = Some(Camera::new(g, rect));
+        }
+    }
+
+    fn start_new_game(&mut self, seed: u64, ctx: &eframe::egui::Context) {
+        let g = Game::new(seed);
+        self.game = Some(g);
+        self.screen = Screen::Playing;
+        self.ui_state = UiState::default();
+        self.menu_error = None;
+        self.snap_camera(ctx);
+    }
+
+    fn continue_game(&mut self, ctx: &eframe::egui::Context) -> Result<(), String> {
+        match save::load_game(&self.save_dir)? {
+            Some(g) => {
+                self.game = Some(g);
+                self.screen = Screen::Playing;
+                self.ui_state = UiState::default();
+                self.menu_error = None;
+                self.snap_camera(ctx);
+                Ok(())
+            }
+            None => Err("nenhum save encontrado".into()),
+        }
+    }
+
+    fn save_now(&mut self, show_toast: bool) {
+        let res = match self.game.as_ref() {
+            Some(g) => save::save_game(&self.save_dir, g),
+            None => return,
+        };
+        match res {
+            Ok(()) => {
+                if show_toast {
+                    if let Some(g) = self.game.as_mut() {
+                        let msg = g.data.s("saved").to_string();
+                        g.toast(msg);
+                    }
+                }
+                self.refresh_save_info();
+            }
+            Err(e) => {
+                if let Some(g) = self.game.as_mut() {
+                    g.toast(format!("Erro ao salvar: {e}"));
+                }
+            }
+        }
+    }
+
+    fn back_to_menu(&mut self) {
+        self.screen = Screen::Menu;
+        self.game = None;
+        self.cam = None;
+        self.ui_state = UiState::default();
+        self.refresh_save_info();
+    }
+
+    fn prompt_for(g: &Game) -> Option<String> {
+        let px = g.player.cx();
+        let py = g.player.cy();
+        for n in &g.npcs {
+            let d = (((n.x + n.w * 0.5) - px).powi(2) + ((n.y + n.h * 0.5) - py).powi(2)).sqrt();
+            if d < 44.0 {
+                return Some(g.data.s("npc_talk").to_string());
+            }
+        }
+        let ptx = (px / world::TILE).floor() as i32;
+        let pty = (py / world::TILE).floor() as i32;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                if g.world.tile_i(ptx + dx, pty + dy) == world::CHEST {
+                    let d = (((ptx + dx) as f32 + 0.5) * world::TILE - px).powi(2)
+                        + (((pty + dy) as f32 + 0.5) * world::TILE - py).powi(2);
+                    if d.sqrt() < 42.0 {
+                        return Some(g.data.s("chest_open").to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Capturas de tela
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fn on_screenshot(&mut self, image: &eframe::egui::ColorImage) {
+        let Some(cap) = self.capture.as_mut() else {
+            return;
+        };
+        if !cap.shot_pending {
+            return;
+        }
+        cap.shot_pending = false;
+        let name = cap.pending_name.take().unwrap_or("captura.png");
+        let path = cap.dir.join(name);
+        let _ = std::fs::create_dir_all(&cap.dir);
+        let [w, h] = image.size;
+        let mut buf = Vec::with_capacity(w * h * 4);
+        for px in &image.pixels {
+            buf.extend_from_slice(&px.to_array());
+        }
+        let _ = image::save_buffer(&path, &buf, w as u32, h as u32, image::ExtendedColorType::Rgba8);
+    }
+
+    fn on_cap_enter(&mut self, stage: CapStage, ctx: &eframe::egui::Context) {
+        match stage {
+            CapStage::StartNew => {
+                let seed = self.capture.as_ref().map(|c| c.seed).unwrap_or(2024);
+                self.start_new_game(seed, ctx);
+            }
+            CapStage::InventoryPrep => {
+                if let Some(g) = self.game.as_mut() {
+                    let grants: [(&str, u32); 20] = [
+                        ("wood", 24),
+                        ("planks", 30),
+                        ("copper_ore", 24),
+                        ("iron_ore", 16),
+                        ("gold_ore", 8),
+                        ("hellstone_ore", 6),
+                        ("copper_bar", 6),
+                        ("iron_bar", 5),
+                        ("gold_bar", 3),
+                        ("hellstone_bar", 2),
+                        ("gel", 14),
+                        ("mushroom", 4),
+                        ("herb", 3),
+                        ("silver_coin", 18),
+                        ("healing_potion", 2),
+                        ("life_crystal", 1),
+                        ("iron_pickaxe", 1),
+                        ("gold_sword", 1),
+                        ("molten_pickaxe", 1),
+                        ("molten_sword", 1),
+                    ];
+                    for (item, n) in grants {
+                        if g.data.item(item).is_some() {
+                            g.inv.add(&g.data, item, n);
+                        }
+                    }
+                    g.selected = 0;
+                }
+                self.ui_state.inventory_open = true;
+            }
+            CapStage::DialoguePrep => {
+                self.ui_state.inventory_open = false;
+                if let Some(g) = self.game.as_mut() {
+                    if let Some(npc) = g.npcs.iter().find(|n| n.id == "guide").cloned() {
+                        g.player.x = npc.x - 24.0;
+                        g.player.y = npc.y;
+                        g.player.vx = 0.0;
+                        g.player.vy = 0.0;
+                        g.player.facing = 1;
+                        g.player.on_ground = true;
+                        g.player.fall_peak = g.player.y;
+                        g.player.invuln = 9999.0;
+                    }
+                }
+                self.snap_camera(ctx);
+                if let Some(g) = self.game.as_mut() {
+                    let idx = g.interact();
+                    if let Some(i) = idx {
+                        let mut d = make_dialogue(g, i);
+                        if let Some(d) = d.as_mut() {
+                            // pula a saudação e mostra uma dica completa
+                            if d.lines.len() > 1 {
+                                d.line = 1;
+                            }
+                            d.char_t = 0.0;
+                        }
+                        self.ui_state.dialogue = d;
+                    }
+                }
+            }
+            CapStage::HellPrep => {
+                self.ui_state.dialogue = None;
+                self.ui_state.inventory_open = false;
+                if let Some(g) = self.game.as_mut() {
+                    g.toasts.clear();
+                    // torre de tijolos de obsidiana no Inferno: baú no centro (x0+4, base-1)
+                    let mut tower: Option<(i32, i32)> = None;
+                    for &(tx, ty) in g.world.chests.keys() {
+                        if ty >= world::HELL_Y as i32 && g.world.tile_i(tx, ty) == world::CHEST {
+                            if tower.map(|t| (ty, tx) < (t.1, t.0)).unwrap_or(true) {
+                                tower = Some((tx, ty));
+                            }
+                        }
+                    }
+                    if let Some((cx, cy)) = tower {
+                        let base = (cy + 1) as usize;
+                        let x0 = (cx - 4) as usize;
+                        let w = g.world.w;
+                        let h = g.world.h;
+                        // tochas nas paredes internas e no chão
+                        for (tx, ty, tile) in [
+                            (x0 + 1, base - 3, world::TORCH),
+                            (x0 + 7, base - 3, world::TORCH),
+                            (x0 + 7, base - 1, world::TORCH),
+                        ] {
+                            if tx < w && ty < h && g.world.get(tx, ty) == world::AIR {
+                                g.world.set(tx, ty, tile);
+                            }
+                        }
+                        g.player.x = (x0 + 6) as f32 * world::TILE + 2.0;
+                        g.player.y = base as f32 * world::TILE - game::PH - 0.5;
+                        g.player.vx = 0.0;
+                        g.player.vy = 0.0;
+                        g.player.facing = -1;
+                        g.player.on_ground = true;
+                        g.player.fall_peak = g.player.y;
+                        g.player.invuln = 9999.0;
+                        g.player.dead = false;
+                        g.player.hp = g.player.max_hp as f32;
+                        g.enemies.clear();
+                        g.world.recompute_light();
+                    }
+                    equip(&mut g.inv.slots, 1, "molten_sword");
+                    g.selected = 1;
+                }
+                self.snap_camera(ctx);
+            }
+            CapStage::CavePrep => {
+                self.ui_state.dialogue = None;
+                if let Some(g) = self.game.as_mut() {
+                    let mut spots: Vec<(i32, i32)> = g
+                        .world
+                        .chests
+                        .keys()
+                        .copied()
+                        .filter(|&(tx, ty)| {
+                            ty > 150
+                                && ty < (world::HELL_Y as i32 - 8)
+                                && tx > 12
+                                && (tx as usize) < g.world.w - 12
+                                && g.world.tile_i(tx, ty) == world::CHEST
+                        })
+                        .collect();
+                    spots.sort();
+                    if spots.is_empty() {
+                        // fallback: qualquer baú fora do Inferno
+                        spots = g
+                            .world
+                            .chests
+                            .keys()
+                            .copied()
+                            .filter(|&(tx, ty)| ty < world::HELL_Y as i32 - 4 && g.world.tile_i(tx, ty) == world::CHEST)
+                            .collect();
+                        spots.sort();
+                    }
+                    if let Some(&(tx, ty)) = spots.get(spots.len() / 2) {
+                        let w = g.world.w;
+                        let h = g.world.h;
+                        // abre uma pequena gruta ao redor do baú
+                        for dy in -4..=0 {
+                            for dx in -6..=6 {
+                                let (x, y) = (tx + dx, ty + dy);
+                                if x < 1 || y < 1 || x as usize >= w - 1 || y as usize >= h - 1 {
+                                    continue;
+                                }
+                                if (x, y) != (tx, ty) && g.world.tile_i(x, y) != world::CHEST {
+                                    g.world.set(x as usize, y as usize, world::AIR);
+                                }
+                            }
+                        }
+                        // garante chão sólido
+                        for dx in -6..=6i32 {
+                            let (x, y) = (tx + dx, ty + 1);
+                            if x >= 1 && y >= 1 && (x as usize) < w - 1 && (y as usize) < h - 1 {
+                                let t = g.world.tile_i(x, y);
+                                if t == world::AIR || t == world::WATER || t == world::LAVA {
+                                    g.world.set(x as usize, y as usize, world::STONE);
+                                }
+                            }
+                        }
+                        // tochas no chão
+                        for dx in [-4i32, 3] {
+                            let (x, y) = (tx + dx, ty);
+                            if x >= 1 && (x as usize) < w - 1 && (ty as usize) < h && g.world.tile_i(x, y) == world::AIR {
+                                g.world.set(x as usize, ty as usize, world::TORCH);
+                            }
+                        }
+                        g.player.x = (tx as f32 - 1.5) * world::TILE;
+                        g.player.y = (ty + 1) as f32 * world::TILE - game::PH - 0.5;
+                        g.player.vx = 0.0;
+                        g.player.vy = 0.0;
+                        g.player.facing = 1;
+                        g.player.on_ground = true;
+                        g.player.fall_peak = g.player.y;
+                        g.player.invuln = 9999.0;
+                        g.player.dead = false;
+                        g.player.hp = (g.player.max_hp as f32 * 0.72).max(1.0);
+                        g.enemies.clear();
+                        g.world.recompute_light();
+                    }
+                    equip(&mut g.inv.slots, 0, "iron_pickaxe");
+                    g.selected = 0;
+                }
+                self.snap_camera(ctx);
+            }
+            CapStage::PausePrep => {
+                self.ui_state.pause_open = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn capture_tick(&mut self, ctx: &eframe::egui::Context) {
+        let Some(cap) = self.capture.as_ref() else {
+            return;
+        };
+        if cap.shot_pending {
+            return;
+        }
+        let (stage, entered, after) = (cap.stage, cap.entered, cap.after_shot);
+        let now = self.time;
+        if let Some(next) = after {
+            if let Some(cap) = self.capture.as_mut() {
+                cap.after_shot = None;
+                cap.stage = next;
+                cap.entered = now;
+            }
+            self.on_cap_enter(next, ctx);
+            return;
+        }
+        let dt = now - entered;
+        let mut request: Option<(&'static str, CapStage)> = None;
+        let mut next: Option<CapStage> = None;
+        let mut close = false;
+        let mut ctrl: Option<Controls> = None;
+
+        match stage {
+            CapStage::Menu => {
+                if dt > 0.9 {
+                    request = Some(("01-menu.png", CapStage::StartNew));
+                }
+            }
+            CapStage::StartNew => {
+                if dt > 0.15 {
+                    next = Some(CapStage::Gameplay);
+                }
+            }
+            CapStage::Gameplay => {
+                // segura "direita" até a captura para o personagem aparecer andando
+                ctrl = Some(Controls {
+                    right: true,
+                    ..Default::default()
+                });
+                if dt > 1.9 {
+                    request = Some(("02-jogo.png", CapStage::InventoryPrep));
+                }
+            }
+            CapStage::InventoryPrep => {
+                if dt > 0.55 {
+                    request = Some(("03-inventario.png", CapStage::DialoguePrep));
+                }
+            }
+            CapStage::DialoguePrep => {
+                if dt > 1.5 {
+                    request = Some(("04-dialogo.png", CapStage::HellPrep));
+                }
+            }
+            CapStage::HellPrep => {
+                if dt > 1.3 {
+                    request = Some(("05-inferno.png", CapStage::CavePrep));
+                }
+            }
+            CapStage::CavePrep => {
+                if dt > 1.3 {
+                    request = Some(("06-caverna.png", CapStage::PausePrep));
+                }
+            }
+            CapStage::PausePrep => {
+                if dt > 0.45 {
+                    request = Some(("07-pausa.png", CapStage::Done));
+                }
+            }
+            CapStage::Done => {
+                if dt > 0.3 {
+                    close = true;
+                }
+            }
+        }
+
+        self.capture_controls = ctrl;
+
+        if let Some((name, after)) = request {
+            // as capturas de jogo não devem mostrar avisos antigos (mudanças de NPC etc.)
+            if matches!(name, "02-jogo.png" | "05-inferno.png" | "06-caverna.png") {
+                if let Some(g) = self.game.as_mut() {
+                    g.toasts.clear();
+                }
+            }
+            if let Some(cap) = self.capture.as_mut() {
+                cap.shot_pending = true;
+                cap.pending_name = Some(name);
+                cap.after_shot = Some(after);
+            }
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(eframe::egui::UserData::default()));
+        }
+        if let Some(stage) = next {
+            if let Some(cap) = self.capture.as_mut() {
+                cap.stage = stage;
+                cap.entered = now;
+            }
+            self.on_cap_enter(stage, ctx);
+        }
+        if close {
+            if let Some(cap) = self.capture.as_mut() {
+                cap.stage = CapStage::Done;
+            }
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Entrada do jogador
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fn read_controls(&self, ctx: &eframe::egui::Context, rect: eframe::egui::Rect) -> Controls {
+        use eframe::egui::{Key, Rect};
+        let over_ui = ctx.is_pointer_over_area();
+        let info = ctx.input(|i| {
+            (
+                i.key_down(Key::A) || i.key_down(Key::ArrowLeft),
+                i.key_down(Key::D) || i.key_down(Key::ArrowRight),
+                i.key_down(Key::Space) || i.key_down(Key::ArrowUp) || i.key_down(Key::W),
+                i.key_down(Key::S) || i.key_down(Key::ArrowDown),
+                i.pointer.hover_pos(),
+                i.pointer.primary_down(),
+                i.pointer.secondary_down(),
+                i.pointer.primary_pressed(),
+                i.pointer.secondary_pressed(),
+            )
+        });
+        let (left, right, jump, down, hover, p_down, s_down, p_press, s_press) = info;
+        let mouse_world = match (hover, self.cam) {
+            (Some(pos), Some(cam)) => {
+                let screen = Rect::from_min_size(rect.min, rect.size());
+                if screen.contains(pos) && !over_ui {
+                    Some(cam.to_world(rect, pos))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let allow = mouse_world.is_some();
+        Controls {
+            left,
+            right,
+            jump,
+            down,
+            mouse_world,
+            primary: p_down && allow,
+            secondary: s_down && allow,
+            primary_pressed: p_press && allow,
+            secondary_pressed: s_press && allow,
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Laço principal
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fn step_game(&mut self, ctx: &eframe::egui::Context, dt: f32, rect: eframe::egui::Rect) {
+        use eframe::egui::Key;
+        if self.game.is_none() {
+            return;
+        }
+
+        // eventos de interface que não dependem de estar em jogo
+        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+
+        let modal_dialogue = self.ui_state.dialogue.is_some();
+        let modal_inventory = self.ui_state.inventory_open;
+        let modal_pause = self.ui_state.pause_open;
+
+        if modal_dialogue {
+            let advance = pressed(Key::E) || pressed(Key::Enter) || pressed(Key::Space);
+            let close = pressed(Key::Escape);
+            if let Some(d) = self.ui_state.dialogue.as_mut() {
+                d.char_t += dt;
+            }
+            if advance {
+                ui::advance_dialogue(&mut self.ui_state);
+            } else if close {
+                self.ui_state.dialogue = None;
+            }
+            return;
+        }
+
+        if modal_inventory {
+            if pressed(Key::Escape) || pressed(Key::I) || pressed(Key::Tab) {
+                self.ui_state.inventory_open = false;
+            }
+            return;
+        }
+
+        if modal_pause {
+            if pressed(Key::Escape) {
+                self.ui_state.pause_open = false;
+            }
+            return;
+        }
+
+        // atalhos globais
+        if pressed(Key::Escape) {
+            self.ui_state.pause_open = true;
+            return;
+        }
+        if pressed(Key::I) || pressed(Key::Tab) {
+            self.ui_state.inventory_open = true;
+            return;
+        }
+        if pressed(Key::F5) {
+            self.save_now(true);
+        }
+
+        let over_ui = ctx.is_pointer_over_area();
+
+        // seleção do atalho: teclas 1-0 e roda do mouse
+        {
+            let digits = [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+                Key::Num0,
+            ];
+            let mut chosen: Option<usize> = None;
+            for (i, k) in digits.iter().enumerate() {
+                if pressed(*k) {
+                    chosen = Some(i);
+                }
+            }
+            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            if chosen.is_none() && scroll.abs() > 0.4 && !over_ui {
+                if let Some(g) = self.game.as_ref() {
+                    let cur = g.selected % inventory::HOTBAR;
+                    let next = if scroll < 0.0 {
+                        (cur + 1) % inventory::HOTBAR
+                    } else {
+                        (cur + inventory::HOTBAR - 1) % inventory::HOTBAR
+                    };
+                    chosen = Some(next);
+                }
+            }
+            if let Some(i) = chosen {
+                let changed = self.game.as_ref().map(|g| g.selected != i).unwrap_or(false);
+                if changed {
+                    if let Some(g) = self.game.as_mut() {
+                        g.selected = i;
+                    }
+                    self.ui_state.hotbar_pulse = 0.0;
+                }
+            }
+        }
+
+        // interagir (E)
+        if pressed(Key::E) {
+            if let Some(g) = self.game.as_mut() {
+                if g.player.dead {
+                    return;
+                }
+                let idx = g.interact();
+                if let Some(i) = idx {
+                    let d = make_dialogue(g, i);
+                    self.ui_state.dialogue = d;
+                    return;
+                }
+            }
+        }
+
+        // controles de movimento e mouse
+        let controls = if self.capture.is_some() {
+            self.capture_controls.take().unwrap_or_default()
+        } else {
+            self.read_controls(ctx, rect)
+        };
+
+        if let Some(g) = self.game.as_mut() {
+            g.update(dt, &controls);
+        }
+        if let Some(cam) = self.cam.as_mut() {
+            if let Some(g) = self.game.as_ref() {
+                cam.follow(g, rect, dt);
+            }
+        }
+        self.ui_state.hotbar_pulse += dt;
+    }
+
+    fn draw_playing(&mut self, ctx: &eframe::egui::Context, dt: f32) {
+        use eframe::egui::{self, Frame};
+        let rect = ctx.screen_rect();
+
+        if self.cam.is_none() {
+            self.snap_camera(ctx);
+        }
+        let Some(cam) = self.cam else {
+            return;
+        };
+        let Some(g) = self.game.as_mut() else {
+            return;
+        };
+
+        // cursor no mundo
+        let cursor_world = if self.capture.is_some() {
+            None
+        } else {
+            let over_ui = ctx.is_pointer_over_area();
+            ctx.input(|i| i.pointer.hover_pos())
+                .filter(|p| rect.contains(*p) && !over_ui)
+                .map(|p| cam.to_world(rect, p))
+        };
+
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(theme::BG_DEEP))
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                let painter = ui.painter().clone();
+                render::draw_world(&painter, r, g, &cam, &self.atlas, self.time, cursor_world, cursor_world.is_some());
+            });
+
+        // dica de interação
+        let prompt = if self.ui_state.dialogue.is_none() && !self.ui_state.pause_open && !g.player.dead {
+            App::prompt_for(g)
+        } else {
+            None
+        };
+
+        // HUD
+        if !self.ui_state.inventory_open && self.ui_state.dialogue.is_none() {
+            ui::draw_hud(ctx, g, &self.atlas, &mut self.ui_state, prompt.as_deref());
+        }
+
+        // morte
+        if g.player.dead {
+            ui::draw_death(ctx, g, self.time);
+        }
+
+        // diálogo
+        let mut advance_dialog = false;
+        if let Some(d) = self.ui_state.dialogue.as_ref() {
+            if ui::draw_dialogue(ctx, &self.atlas, d) {
+                advance_dialog = true;
+            }
+        }
+        if advance_dialog {
+            ui::advance_dialogue(&mut self.ui_state);
+        }
+
+        // inventário + criação
+        if self.ui_state.inventory_open {
+            if ui::draw_inventory(ctx, g, &self.atlas, &mut self.ui_state) {
+                self.ui_state.inventory_open = false;
+            }
+        }
+
+        // pausa
+        if self.ui_state.pause_open {
+            match ui::draw_pause(ctx, g) {
+                ui::PauseAction::None => {}
+                ui::PauseAction::Resume => self.ui_state.pause_open = false,
+                ui::PauseAction::Save => {
+                    let res = match self.game.as_ref() {
+                        Some(g) => save::save_game(&self.save_dir, g),
+                        None => Ok(()),
+                    };
+                    match res {
+                        Ok(()) => {
+                            if let Some(g) = self.game.as_mut() {
+                                let msg = g.data.s("saved").to_string();
+                                g.toast(msg);
+                            }
+                            self.refresh_save_info();
+                        }
+                        Err(e) => {
+                            if let Some(g) = self.game.as_mut() {
+                                g.toast(format!("Erro ao salvar: {e}"));
+                            }
+                        }
+                    }
+                }
+                ui::PauseAction::SaveQuit => {
+                    self.ui_state.pause_open = false;
+                    self.save_now(false);
+                    self.back_to_menu();
+                }
+            }
+        }
+        let _ = dt;
+    }
+}
+
+/// Troca o item do espaço do atalho com o slot onde `item` estiver (se existir),
+/// e seleciona o espaço.
+fn equip(slots: &mut [Option<inventory::Stack>], slot: usize, item: &str) {
+    if slots.get(slot).map(|s| s.as_ref().map(|s| s.item == item).unwrap_or(false)).unwrap_or(false) {
+        return;
+    }
+    if let Some(idx) = slots.iter().position(|s| s.as_ref().map(|s| s.item == item).unwrap_or(false)) {
+        if slot < slots.len() {
+            slots.swap(slot, idx);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+        let raw_dt = self.last.elapsed().as_secs_f32();
+        self.last = Instant::now();
+        let dt = raw_dt.clamp(0.0, 0.05);
+        self.time += dt;
+
+        // capturas recebidas do backend
+        let shots: Vec<std::sync::Arc<eframe::egui::ColorImage>> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    eframe::egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        for img in &shots {
+            self.on_screenshot(img);
+        }
+
+        // roteiro de captura
+        if self.capture.is_some() {
+            self.capture_tick(ctx);
+        }
+
+        let rect = ctx.screen_rect();
+
+        match self.screen {
+            Screen::Menu => {
+                let mut seed = self.seed_input.clone();
+                let action = ui::draw_menu(
+                    ctx,
+                    self.has_save,
+                    self.save_summary.as_deref(),
+                    &mut seed,
+                    VERSION,
+                    self.time,
+                    self.menu_error.as_deref(),
+                );
+                self.seed_input = seed;
+                match action {
+                    ui::MenuAction::None => {}
+                    ui::MenuAction::Continue => {
+                        if let Err(e) = self.continue_game(ctx) {
+                            self.menu_error = Some(format!("Não foi possível carregar o save: {e}"));
+                        }
+                    }
+                    ui::MenuAction::NewWorld => {
+                        let text = self.seed_input.trim().to_string();
+                        let seed = if text.is_empty() {
+                            let nanos = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_nanos() as u64)
+                                .unwrap_or(0x5EED);
+                            nanos ^ 0x9E37_79B9_7F4A_7C15
+                        } else {
+                            match text.parse::<u64>() {
+                                Ok(n) => n,
+                                Err(_) => {
+                                    // texto vira semente determinística
+                                    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                                    for b in text.bytes() {
+                                        h ^= b as u64;
+                                        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                                    }
+                                    h
+                                }
+                            }
+                        };
+                        self.start_new_game(seed, ctx);
+                    }
+                    ui::MenuAction::Quit => {
+                        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                    }
+                }
+            }
+            Screen::Playing => {
+                self.step_game(ctx, dt, rect);
+                self.draw_playing(ctx, dt);
+            }
+        }
+
+        ctx.request_repaint();
+    }
+}
+

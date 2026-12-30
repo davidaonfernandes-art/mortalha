@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher** está pronto e publicado. O jogo em si está em desenvolvimento e será publicado em releases `v0.x.0`, que o launcher instalará automaticamente.
+> **Estado atual:** o **Mortalha Launcher 0.1.0** e o jogo **Mortalha 0.1.0** estão publicados. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -11,6 +11,51 @@
 | Baixando uma atualização | Pronto para jogar |
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
+
+## O jogo — Mortalha 0.1.0
+
+![Mundo](docs/screenshots/jogo-mundo.png)
+
+Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel art, com mundo gerado por semente. Nesta primeira versão pública você já pode:
+
+- **Explorar** um mundo com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios).
+- **Mineração e construção** bloco a bloco, com tochas que iluminam cavernas e um sistema de luz por tiles (céu, tochas e lava).
+- **Inventário e criação**: 44 itens, 21 receitas e estações (bancada de trabalho, fornalha e bigorna) — picaretas, espadas, armaduras, poções, tochas, blocos e mais.
+- **NPCs** com moradia e diálogo: o **Guia** aparece desde o início; o **Mercador** e o **Ferreiro** se mudam para a vila quando certas condições são atingidas.
+- **Corações de vida** que aumentam a vida máxima (até 400), baús espalhados pelo mundo, slimes, zumbis, morcegos e demônios.
+- **Ciclo de dia e noite**, morte com renascimento na vila e **salvamento** local (F5 ou automático ao sair; retome pelo menu principal).
+
+| Inventário e criação | Diálogo com NPC |
+| --- | --- |
+| ![Inventário](docs/screenshots/jogo-inventario.png) | ![Diálogo](docs/screenshots/jogo-dialogo.png) |
+
+| Caverna | Inferno |
+| --- | --- |
+| ![Caverna](docs/screenshots/jogo-caverna.png) | ![Inferno](docs/screenshots/jogo-inferno.png) |
+
+### Controles
+
+| Ação | Tecla |
+| --- | --- |
+| Andar | `A` / `D` ou setas |
+| Pular / descer | `Espaço` (ou `W` / seta cima) / `S` ou seta baixo |
+| Minerar, atacar ou usar item | Mouse esquerdo (ou clique no atalho) |
+| Colocar bloco ou tocha | Mouse direito |
+| Selecionar item do atalho | `1`–`0` ou roda do mouse |
+| Inventário e criação | `I` ou `Tab` |
+| Conversar / abrir baú / avançar diálogo | `E` |
+| Salvar rapidamente | `F5` |
+| Pausar / fechar janela | `Esc` |
+
+O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido).
+
+```bash
+mortalha                    # abre o jogo pela interface do launcher
+mortalha --version | --help
+mortalha --capture <pasta>  # gera capturas automáticas das telas e sai
+mortalha --seed <n>         # semente usada no modo de captura (padrão: 2024)
+mortalha --save-dir <pasta> # pasta de saves alternativa
+```
 
 ## Baixar e instalar o launcher (Linux x64)
 
@@ -98,6 +143,20 @@ launcher/                 Mortalha Launcher (Rust + Lua)
   src/service.rs          verificação compartilhada + cache offline
   src/settings.rs, paths.rs, model.rs, util.rs, theme.rs, icons.rs
   assets/fonts, assets/art, assets/licenses
+game/                     Mortalha (Rust + Lua)
+  Cargo.toml, Cargo.lock
+  lua/data.lua            configuração, 44 itens, 21 receitas, 4 NPCs e textos
+  src/main.rs             linha de comando, loop do app, captura automática
+  src/game.rs             simulação: jogador, física, NPCs, inimigos, criação
+  src/world.rs            geração do mundo (biomas, cavernas, minérios, Inferno) e luz
+  src/inventory.rs        inventário, pilhas e receitas
+  src/data.rs             carrega o data.lua via mlua
+  src/sprites.rs          arte pixel art procedural (tiles, personagens, itens) e atlas
+  src/render.rs           céu, tiles, luz, partículas, jogador, inimigos
+  src/ui.rs               menu, HUD, inventário/criação, diálogo, pausa
+  src/save.rs             save em gzip (RLE dos tiles + JSON)
+  src/theme.rs            fontes e paleta
+  assets/fonts, assets/licenses
 tools/
   publish.sh              publica releases no GitHub (launcher ou jogo)
   gh_release.py           criador de releases/assets via API do GitHub
@@ -116,6 +175,14 @@ cargo build --release        # binário em target/release/mortalha-launcher
 cargo test                   # testes de Rust e Lua embutido
 lua lua/tests/test_launcher.lua   # testes da lógica Lua (precisa de lua 5.4+)
 ./target/release/mortalha-launcher --lua-test
+```
+
+Testes do jogo:
+
+```bash
+cd game
+cargo test                   # 19 testes: dados, mundo, inventário, jogo, save, sprites
+cargo build --release        # binário em target/release/mortalha
 ```
 
 ### Testes de ponta a ponta sem tocar no GitHub
@@ -144,15 +211,22 @@ O comando `game` compila o launcher, empacota `<pasta-do-jogo>` (que precisa con
 
 ## Roteiro do jogo
 
-O jogo será um projeto Rust + Lua separado dentro deste repositório, publicado pelo mesmo pipeline. Recursos planejados (estilo Terraria):
+Já nesta versão (0.1.0):
 
-- Geração de mundo por semente com camadas: superfície, floresta, deserto, neve, cavernas e **Inferno**
-- Mineração e construção bloco a bloco, tochas e iluminação
-- **Inventário** e baús, **criação** de itens (bancada, forja, bigorna)
-- **NPCs** com moradia e diálogo
-- Combate com armas corpo a corpo, à distância e magias; chefes
-- **Corações de vida** para aumentar a vida máxima, mana e progressão
-- Gráficos em pixel art, dia/noite, clima e sons
+- [x] Geração de mundo por semente: superfície, floresta, deserto, neve, cavernas, minérios e **Inferno**
+- [x] Mineração e construção bloco a bloco, tochas e iluminação
+- [x] **Inventário** e baús, **criação** de itens (bancada, fornalha, bigorna)
+- [x] **NPCs** com moradia e diálogo
+- [x] Combate corpo a corpo (espadas) e inimigos (slimes, zumbis, morcegos, demônios)
+- [x] **Corações de vida** que aumentam a vida máxima (até 400)
+- [x] Gráficos em pixel art, ciclo de dia/noite e salvamento local
+
+Próximas etapas:
+
+- [ ] Armas à distância (arco e flecha) e magias; chefes
+- [ ] Mais NPCs, móveis e moradias construíveis
+- [ ] Clima, sons e música
+- [ ] Andares mais profundos e progressão pós-Inferno
 
 Acompanhe as releases para ver cada etapa.
 

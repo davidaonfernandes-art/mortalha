@@ -1,0 +1,953 @@
+//! Interface do jogo: menu principal, HUD, inventário/criação, diálogo, pausa e morte.
+
+use crate::data::Data;
+use crate::game::Game;
+use crate::inventory::{Stack, HOTBAR};
+use crate::render::{self, paint_item};
+use crate::sprites::Atlas;
+use crate::theme::*;
+use eframe::egui::{
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Order, Rect,
+    RichText, Sense, Stroke, Ui,
+};
+
+// Estado da interface --------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct Dialogue {
+    pub npc_id: String,
+    pub npc_name: String,
+    pub lines: Vec<String>,
+    pub line: usize,
+    pub char_t: f32,
+}
+
+#[derive(Default)]
+pub struct UiState {
+    pub inventory_open: bool,
+    pub pause_open: bool,
+    pub dialogue: Option<Dialogue>,
+    pub seed_input: String,
+    pub hotbar_pulse: f32,
+    pub inventory_anim: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    None,
+    Continue,
+    NewWorld,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseAction {
+    None,
+    Resume,
+    Save,
+    SaveQuit,
+}
+
+fn hf(i: u32) -> f32 {
+    let mut r = crate::world::Rng::new(i as u64 * 0x9E37_79B9 + 101);
+    r.f32()
+}
+
+fn panel_border(a: f32) -> Stroke {
+    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xe7, 0xbf, 0x76, (a * 255.0) as u8))
+}
+
+fn fill_alpha(c: Color32, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+fn dim_screen(ctx: &egui::Context, alpha: f32, tint: Color32) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("dim_layer"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(Rect::from_min_size(screen.min, screen.size()), 0.0, fill_alpha(tint, alpha));
+        });
+}
+
+// Botões -------------------------------------------------------------------------
+
+pub fn styled_button(ui: &mut Ui, text: &str, primary: bool, size: eframe::egui::Vec2, font: FontId) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let (fill, fill_h, border, text_col) = if primary {
+        (
+            Color32::from_rgb(0x8e, 0x26, 0x33),
+            Color32::from_rgb(0xbd, 0x36, 0x44),
+            GOLD_BRIGHT,
+            Color32::from_rgb(0xff, 0xf3, 0xde),
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(0x1a, 0x16, 0x29, 240),
+            Color32::from_rgb(0x2b, 0x23, 0x42),
+            fill_alpha(GOLD, if hovered { 0.75 } else { 0.28 }),
+            if hovered { GOLD_BRIGHT } else { TEXT },
+        )
+    };
+    let fill = if pressed {
+        Color32::from_rgb(fill.r().saturating_sub(22), fill.g().saturating_sub(22), fill.b().saturating_sub(22))
+    } else if hovered {
+        fill_h
+    } else {
+        fill
+    };
+    let p = ui.painter();
+    if hovered || primary {
+        let glow = Rect::from_min_size(rect.min + vec2(3.0, 5.0), rect.size());
+        p.rect_filled(glow, CornerRadius::same(9), Color32::from_rgba_unmultiplied(0, 0, 0, if hovered { 90 } else { 60 }));
+    }
+    p.rect_filled(rect, CornerRadius::same(8), fill);
+    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(if hovered { 1.8 } else { 1.0 }, border), egui::StrokeKind::Inside);
+    p.rect_filled(
+        Rect::from_min_max(pos2(rect.left() + 3.0, rect.top() + 1.5), pos2(rect.right() - 3.0, rect.top() + 3.0)),
+        CornerRadius::same(1),
+        Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 28 } else { 12 }),
+    );
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font, text_col);
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+// Menu principal -----------------------------------------------------------------
+
+pub fn draw_menu(
+    ctx: &egui::Context,
+    has_save: bool,
+    save_summary: Option<&str>,
+    seed: &mut String,
+    version: &str,
+    t: f32,
+    error: Option<&str>,
+) -> MenuAction {
+    let mut action = MenuAction::None;
+
+    egui::CentralPanel::default().frame(Frame::new().fill(BG_DEEP)).show(ctx, |ui| {
+        let rect = ui.max_rect();
+        let p = ui.painter().clone();
+
+        // gradiente de fundo
+        let bands = 56;
+        let bh = rect.height() / bands as f32;
+        for i in 0..bands {
+            let f = i as f32 / (bands - 1) as f32;
+            let c = mix(Color32::from_rgb(0x06, 0x05, 0x0c), Color32::from_rgb(0x20, 0x11, 0x25), f * f * (3.0 - 2.0 * f));
+            p.rect_filled(Rect::from_min_size(pos2(rect.left(), rect.top() + i as f32 * bh), vec2(rect.width(), bh + 0.6)), 0.0, c);
+        }
+        // brilho avermelhado atrás do título
+        let glow_c = pos2(rect.center().x, rect.top() + rect.height() * 0.26);
+        for i in (1..=9).rev() {
+            let r = Rect::from_center_size(glow_c, vec2(200.0 + i as f32 * 84.0, 90.0 + i as f32 * 40.0));
+            p.rect_filled(r, CornerRadius::same(90), Color32::from_rgba_unmultiplied(0xc2, 0x38, 0x46, 6));
+        }
+        // estrelas
+        for i in 0..110u32 {
+            let x = rect.left() + hf(i * 3 + 1) * rect.width();
+            let y = rect.top() + hf(i * 3 + 2) * rect.height() * 0.72;
+            let ph = hf(i * 3 + 3) * 6.28;
+            let tw = 0.45 + 0.55 * (t * 1.6 + ph).sin() * 0.5 + 0.275;
+            let sz = if i % 13 == 0 { 3.2 } else if i % 4 == 0 { 2.4 } else { 1.8 };
+            let a = (tw.clamp(0.0, 1.0) * if i % 5 == 0 { 0.85 } else { 0.5 }) as f32;
+            p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(sz, sz)), 0.0, Color32::from_rgba_unmultiplied(0xdf, 0xe8, 0xff, (a * 255.0) as u8));
+        }
+        // luas / sol poente estilizado
+        let moon_c = pos2(rect.right() - 170.0, rect.top() + 118.0);
+        for i in (1..=4).rev() {
+            p.rect_filled(Rect::from_center_size(moon_c, vec2(60.0 + i as f32 * 24.0, 60.0 + i as f32 * 24.0)), CornerRadius::same(40), Color32::from_rgba_unmultiplied(0xbf, 0xd4, 0xff, 7));
+        }
+        p.rect_filled(Rect::from_center_size(moon_c, vec2(64.0, 64.0)), CornerRadius::same(4), Color32::from_rgb(0xe4, 0xea, 0xf5));
+        p.rect_filled(Rect::from_center_size(moon_c + vec2(-16.0, -12.0), vec2(14.0, 14.0)), CornerRadius::same(2), Color32::from_rgb(0xc4, 0xce, 0xe0));
+        p.rect_filled(Rect::from_center_size(moon_c + vec2(14.0, 12.0), vec2(18.0, 18.0)), CornerRadius::same(2), Color32::from_rgb(0xcf, 0xd8, 0xe8));
+        p.rect_filled(Rect::from_center_size(moon_c + vec2(22.0, -20.0), vec2(50.0, 50.0)), CornerRadius::same(4), Color32::from_rgb(0x0b, 0x08, 0x16));
+
+        // montanhas em camadas
+        let layers: [(Color32, f32, f32, u64, f32); 4] = [
+            (Color32::from_rgb(0x24, 0x1c, 0x38), 0.68, 0.004, 0x41, 130.0),
+            (Color32::from_rgb(0x1a, 0x14, 0x2c), 0.78, 0.006, 0x42, 95.0),
+            (Color32::from_rgb(0x11, 0x0d, 0x1f), 0.88, 0.010, 0x43, 62.0),
+            (Color32::from_rgb(0x08, 0x06, 0x11), 0.96, 0.017, 0x44, 30.0),
+        ];
+        for (col, base_f, freq, salt, amp) in layers {
+            let base = rect.top() + rect.height() * base_f;
+            let mut sx = rect.left();
+            while sx < rect.right() + 10.0 {
+                let n = crate::world::noise1(sx * freq, salt) * 0.65 + crate::world::noise1(sx * freq * 2.7 + 5.0, salt ^ 0x99) * 0.35;
+                let peak = base - amp * n;
+                p.rect_filled(Rect::from_min_max(pos2(sx, peak), pos2(sx + 11.0, rect.bottom())), 0.0, col);
+                // pinheiros estilizados nas camadas mais próximas
+                if salt >= 0x43 && ((sx / 46.0) as i32 * 7 + salt as i32) % 5 == 0 {
+                    let tree_h = 34.0 + hf((sx as i32) as u32 + salt as u32) * 26.0;
+                    p.rect_filled(Rect::from_min_max(pos2(sx + 4.0, peak + 2.0), pos2(sx + 7.0, peak + 2.0 + tree_h)), 0.0, col);
+                    for k in 0..4 {
+                        let w = 9.0 + k as f32 * 6.0;
+                        let y0 = peak + 2.0 + tree_h * 0.28 - k as f32 * -tree_h * 0.17;
+                        p.rect_filled(Rect::from_min_max(pos2(sx + 5.5 - w, y0), pos2(sx + 5.5 + w, y0 + 5.0)), 0.0, col);
+                    }
+                }
+                sx += 10.0;
+            }
+        }
+        // brasas subindo
+        for i in 0..46u32 {
+            let x0 = hf(i * 5 + 1);
+            let y0 = hf(i * 5 + 2);
+            let sp = 18.0 + hf(i * 5 + 3) * 46.0;
+            let y = rect.bottom() - (y0 * rect.height() + t * sp).rem_euclid(rect.height());
+            let x = rect.left() + x0 * rect.width() + (t * 0.6 + i as f32 * 1.3).sin() * 16.0;
+            let sz = 2.0 + hf(i * 5 + 4) * 3.0;
+            let a = (0.25 + 0.5 * ((t * 1.9 + i as f32).sin() * 0.5 + 0.5)) * (0.4 + 0.6 * y0);
+            let c = if i % 4 == 0 { Color32::from_rgb(0xff, 0xd7, 0x5e) } else if i % 3 == 0 { Color32::from_rgb(0xe9, 0x57, 0x60) } else { Color32::from_rgb(0xf0, 0x8a, 0x3c) };
+            p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(sz, sz)), 0.0, fill_alpha(c, a));
+        }
+        // vinheta inferior
+        for i in 0..8 {
+            let a = 5 + i * 4;
+            let h = 28.0;
+            p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - (8 - i) as f32 * h), pos2(rect.right(), rect.bottom() - (7 - i) as f32 * h)), 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, a));
+        }
+    });
+
+    // conteúdo central
+    egui::Area::new(egui::Id::new("menu_content"))
+        .anchor(Align2::CENTER_CENTER, [0.0, -14.0])
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.vertical_centered(|ui| {
+                // título
+                let (r, _) = ui.allocate_exact_size(vec2(620.0, 128.0), Sense::hover());
+                let p = ui.painter();
+                p.text(r.center() + vec2(5.0, 7.0), Align2::CENTER_CENTER, "MORTALHA", f_title(104.0), Color32::from_rgba_unmultiplied(0, 0, 0, 200));
+                p.text(r.center() + vec2(3.0, 4.0), Align2::CENTER_CENTER, "MORTALHA", f_title(104.0), Color32::from_rgb(0x55, 0x12, 0x1e));
+                p.text(r.center(), Align2::CENTER_CENTER, "MORTALHA", f_title(104.0), Color32::from_rgb(0xf4, 0xda, 0x9e));
+                // ornamento
+                let cy = r.bottom() - 4.0;
+                let cx = r.center().x;
+                for side in [-1.0f32, 1.0] {
+                    p.rect_filled(Rect::from_min_max(pos2(cx + side * 34.0, cy - 0.75), pos2(cx + side * 250.0, cy + 0.75)), 0.0, fill_alpha(GOLD, 0.55));
+                    p.rect_filled(Rect::from_center_size(pos2(cx + side * 258.0, cy), vec2(6.0, 6.0)), CornerRadius::same(1), fill_alpha(GOLD, 0.75));
+                }
+                p.add(egui::Shape::convex_polygon(
+                    vec![pos2(cx, cy - 7.0), pos2(cx + 7.0, cy), pos2(cx, cy + 7.0), pos2(cx - 7.0, cy)],
+                    GOLD_BRIGHT,
+                    Stroke::new(1.0, Color32::from_rgb(0x60, 0x2a, 0x18)),
+                ));
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("Cave, construa, forje e sobreviva até o Inferno.").font(f_text(17.5)).color(MUTED));
+                ui.add_space(30.0);
+
+                if has_save {
+                    if styled_button(ui, "Continuar", true, vec2(360.0, 54.0), f_title_semi(21.0)).clicked() {
+                        action = MenuAction::Continue;
+                    }
+                    if let Some(sum) = save_summary {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(sum).font(f_medium(12.5)).color(FAINT));
+                    }
+                    ui.add_space(12.0);
+                }
+                if styled_button(ui, "Novo mundo", !has_save, vec2(360.0, 54.0), f_title_semi(21.0)).clicked() {
+                    action = MenuAction::NewWorld;
+                }
+                ui.add_space(12.0);
+                if styled_button(ui, "Sair", false, vec2(360.0, 50.0), f_title_semi(19.0)).clicked() {
+                    action = MenuAction::Quit;
+                }
+
+                ui.add_space(22.0);
+                let resp = ui.horizontal(|ui| {
+                    let row_w = 430.0;
+                    ui.add_space((ui.available_width() - row_w).max(0.0) * 0.5);
+                    ui.label(RichText::new("Semente do mundo").font(f_semi(13.0)).color(MUTED));
+                    let field = Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(0x0d, 0x0b, 0x15, 235))
+                        .stroke(Stroke::new(1.0, fill_alpha(GOLD, 0.25)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 7));
+                    field.show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(seed)
+                                .id(egui::Id::new("menu_seed_input"))
+                                .font(f_medium(14.0))
+                                .text_color(TEXT)
+                                .background_color(Color32::TRANSPARENT)
+                                .frame(false)
+                                .desired_width(210.0)
+                                .hint_text(RichText::new("deixe em branco para sortear").font(f_text(13.0)).color(FAINT)),
+                        );
+                    });
+                });
+                let _ = resp;
+                if let Some(err) = error {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(err).font(f_medium(13.5)).color(BAD));
+                }
+            });
+        });
+
+    // rodapé
+    egui::Area::new(egui::Id::new("menu_footer_l"))
+        .anchor(Align2::LEFT_BOTTOM, [24.0, -16.0])
+        .order(Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.label(RichText::new(format!("Mortalha {version}  ·  Rust + Lua")).font(f_medium(12.5)).color(FAINT));
+        });
+    egui::Area::new(egui::Id::new("menu_footer_r"))
+        .anchor(Align2::RIGHT_BOTTOM, [-24.0, -16.0])
+        .order(Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
+                ui.label(RichText::new("A/D mover · Espaço pular · Mouse esquerdo usar · Direito colocar bloco").font(f_text(12.0)).color(FAINT));
+                ui.label(RichText::new("1–0 atalho · I inventário e criação · E interagir · F5 salvar · Esc pausar").font(f_text(12.0)).color(FAINT));
+            });
+        });
+
+    action
+}
+
+// HUD ----------------------------------------------------------------------------
+
+fn depth_pt(label: &str) -> &'static str {
+    match label {
+        "surface" => "Superfície",
+        "underground" => "Subsolo",
+        "cavern" => "Cavernas",
+        "hell" => "Inferno",
+        _ => "",
+    }
+}
+
+pub fn draw_slot(p: &egui::Painter, atlas: &Atlas, data: &Data, rect: Rect, stack: Option<&Stack>, selected: bool, hovered: bool, number: Option<usize>) {
+    let bg = if selected {
+        Color32::from_rgb(0x2e, 0x23, 0x3f)
+    } else if hovered {
+        Color32::from_rgb(0x23, 0x1d, 0x35)
+    } else {
+        Color32::from_rgba_unmultiplied(0x16, 0x12, 0x24, 240)
+    };
+    p.rect_filled(rect, CornerRadius::same(8), bg);
+    let border = if selected {
+        GOLD_BRIGHT
+    } else if hovered {
+        fill_alpha(GOLD, 0.6)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+    };
+    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(if selected { 2.2 } else { 1.0 }, border), egui::StrokeKind::Inside);
+    if selected {
+        p.rect_stroke(rect.shrink(3.0), CornerRadius::same(6), Stroke::new(1.0, fill_alpha(GOLD_BRIGHT, 0.35)), egui::StrokeKind::Inside);
+    }
+    if let Some(st) = stack {
+        let icon = Rect::from_center_size(rect.center() + vec2(0.0, -1.0), vec2(rect.width() * 0.62, rect.height() * 0.62));
+        paint_item(p, atlas, data, &st.item, icon, Color32::WHITE);
+        if st.count > 1 {
+            let t = format!("{}", st.count);
+            let pos = pos2(rect.right() - 6.0, rect.bottom() - 4.0);
+            p.text(pos + vec2(1.0, 1.0), Align2::RIGHT_BOTTOM, &t, f_pixel(15.0), Color32::from_rgba_unmultiplied(0, 0, 0, 220));
+            p.text(pos, Align2::RIGHT_BOTTOM, &t, f_pixel(15.0), Color32::from_rgb(0xf4, 0xef, 0xe6));
+        }
+    }
+    if let Some(n) = number {
+        p.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{n}"), f_pixel(11.0), Color32::from_rgba_unmultiplied(255, 255, 255, 95));
+    }
+}
+
+fn item_tooltip(ui: &mut Ui, data: &Data, item: &str) {
+    if let Some(def) = data.item(item) {
+        let kind = match def.kind.as_str() {
+            "pickaxe" => "Picareta",
+            "sword" => "Arma",
+            "block" => "Bloco",
+            "torch" => "Iluminação",
+            "station" => "Estação de criação",
+            "material" => "Material",
+            "life" => "Vida",
+            "heal" => "Cura",
+            _ => "",
+        };
+        ui.set_max_width(260.0);
+        ui.label(RichText::new(&def.name).font(f_semi(15.0)).color(GOLD_BRIGHT));
+        if !kind.is_empty() {
+            ui.label(RichText::new(kind).font(f_medium(11.5)).color(FAINT));
+        }
+        if !def.desc.is_empty() {
+            ui.label(RichText::new(&def.desc).font(f_text(13.0)).color(TEXT));
+        }
+        if def.is_tool() && def.kind == "pickaxe" {
+            ui.label(RichText::new(format!("Poder de mineração: {:.1}", def.power)).font(f_medium(12.5)).color(INFO));
+        }
+        if def.kind == "sword" {
+            ui.label(RichText::new(format!("Dano: {}", def.damage)).font(f_medium(12.5)).color(INFO));
+        }
+    }
+}
+
+pub fn draw_hud(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state: &mut UiState, prompt: Option<&str>) {
+    let (day_len, night_len) = (g.data.config.day_length, g.data.config.night_length);
+    let (daylight, is_night) = g.world.daylight(day_len, night_len);
+    let _ = daylight;
+
+    // painel de status (canto superior esquerdo)
+    egui::Area::new(egui::Id::new("hud_status"))
+        .anchor(Align2::LEFT_TOP, [16.0, 16.0])
+        .order(Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(284.0, 94.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(12), Color32::from_rgba_unmultiplied(0x10, 0x0d, 0x18, 218));
+            p.rect_stroke(rect, CornerRadius::same(12), panel_border(0.24), egui::StrokeKind::Inside);
+            // coração / cristal
+            let heart = Rect::from_min_size(rect.min + vec2(11.0, 10.0), vec2(34.0, 34.0));
+            render::draw_uv(p, atlas, atlas.get("item:life_crystal"), heart, Color32::WHITE, false);
+            // barra de vida
+            let bar = Rect::from_min_size(rect.min + vec2(52.0, 15.0), vec2(218.0, 22.0));
+            p.rect_filled(bar, CornerRadius::same(6), Color32::from_rgb(0x2a, 0x10, 0x16));
+            let frac = (g.player.hp / g.player.max_hp.max(1) as f32).clamp(0.0, 1.0);
+            if frac > 0.0 {
+                let fill = Rect::from_min_size(bar.min + vec2(2.0, 2.0), vec2((bar.width() - 4.0) * frac, bar.height() - 4.0));
+                p.rect_filled(fill, CornerRadius::same(4), Color32::from_rgb(0xd9, 0x3f, 0x4c));
+                p.rect_filled(Rect::from_min_max(fill.min + vec2(1.0, 1.0), pos2(fill.right() - 1.0, fill.top() + 4.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(255, 255, 255, 46));
+            }
+            p.rect_stroke(bar, CornerRadius::same(6), panel_border(0.4), egui::StrokeKind::Inside);
+            let hp_txt = format!("{} / {}", g.player.hp.ceil().max(0.0) as i32, g.player.max_hp);
+            p.text(bar.center() + vec2(1.0, 1.0), Align2::CENTER_CENTER, &hp_txt, f_pixel(17.0), Color32::from_rgba_unmultiplied(0, 0, 0, 200));
+            p.text(bar.center(), Align2::CENTER_CENTER, &hp_txt, f_pixel(17.0), Color32::WHITE);
+
+            // profundidade e dia
+            let pty = (g.player.cy() / crate::world::TILE).floor() as i32;
+            let depth = depth_pt(g.world.depth_label(pty, &g.data));
+            p.text(pos2(rect.left() + 16.0, rect.top() + 58.0), Align2::LEFT_CENTER, depth, f_pixel(18.0), GOLD_BRIGHT);
+            let phase = if is_night { "Noite" } else { "Dia" };
+            let day_txt = format!("{} {}  ·  {}", if is_night { "Lua" } else { "Sol" }, g.world.day, phase);
+            p.text(pos2(rect.right() - 14.0, rect.top() + 58.0), Align2::RIGHT_CENTER, day_txt, f_pixel(15.0), MUTED);
+            // terceira linha: estatísticas
+            let stats = format!("Cristais {}  ·  Abates {}  ·  Baús {}", g.stats.life_crystals, g.stats.enemies_killed, g.stats.chests_looted);
+            p.text(pos2(rect.left() + 16.0, rect.top() + 78.0), Align2::LEFT_CENTER, stats, f_medium(11.5), FAINT);
+        });
+
+    // avisos (topo central)
+    if !g.toasts.is_empty() {
+        egui::Area::new(egui::Id::new("hud_toasts"))
+            .anchor(Align2::CENTER_TOP, [0.0, 16.0])
+            .order(Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(560.0);
+                ui.vertical_centered(|ui| {
+                    for t in g.toasts.iter().rev().take(3).rev() {
+                        let a = (t.ttl / 0.6).clamp(0.0, 1.0);
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(0x12, 0x0f, 0x1b, (a * 225.0) as u8))
+                            .stroke(Stroke::new(1.0, fill_alpha(GOLD, 0.35 * a)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(14, 7))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&t.text).font(f_medium(13.5)).color(fill_alpha(TEXT, a)));
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+            });
+    }
+
+    // dica de interação
+    if let Some(prompt) = prompt {
+        if ui_state.dialogue.is_none() {
+            egui::Area::new(egui::Id::new("hud_prompt"))
+                .anchor(Align2::CENTER_BOTTOM, [0.0, -104.0])
+                .order(Order::Foreground)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(0x12, 0x0f, 0x1b, 225))
+                        .stroke(panel_border(0.4))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(14, 6))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(prompt).font(f_pixel(17.0)).color(GOLD_BRIGHT));
+                        });
+                });
+        }
+    }
+
+    // barra de atalhos
+    if ui_state.dialogue.is_some() {
+        return;
+    }
+    let slot = 54.0;
+    let gap = 6.0;
+    let mut clicked: Option<usize> = None;
+    egui::Area::new(egui::Id::new("hud_hotbar"))
+        .anchor(Align2::CENTER_BOTTOM, [0.0, -14.0])
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(0x0b, 0x09, 0x12, 205))
+                .stroke(panel_border(0.28))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(9))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for i in 0..HOTBAR {
+                            let (r, resp) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
+                            let stack = g.inv.slots.get(i).and_then(|s| s.as_ref());
+                            draw_slot(ui.painter(), atlas, &g.data, r, stack, g.selected == i, resp.hovered(), Some(if i == 9 { 0 } else { i + 1 }));
+                            if resp.clicked() {
+                                clicked = Some(i);
+                            }
+                            if let Some(st) = stack {
+                                let item = st.item.clone();
+                                resp.on_hover_ui(|ui| item_tooltip(ui, &g.data, &item));
+                            }
+                        }
+                    });
+                });
+        });
+    if let Some(i) = clicked {
+        if g.selected != i {
+            g.selected = i;
+            ui_state.hotbar_pulse = 0.0;
+        }
+    }
+
+    // nome do item selecionado (aparece ao trocar)
+    if ui_state.hotbar_pulse < 2.8 {
+        if let Some(def) = g.selected_def() {
+            let a = ((2.8 - ui_state.hotbar_pulse) / 0.6).clamp(0.0, 1.0);
+            let name = def.name.clone();
+            egui::Area::new(egui::Id::new("hud_selname"))
+                .anchor(Align2::CENTER_BOTTOM, [0.0, -96.0])
+                .order(Order::Foreground)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(name).font(f_pixel(20.0)).color(fill_alpha(GOLD_BRIGHT, a)));
+                });
+        }
+    }
+}
+
+// Diálogo ------------------------------------------------------------------------
+
+pub fn advance_dialogue(ui_state: &mut UiState) {
+    let Some(d) = ui_state.dialogue.as_mut() else {
+        return;
+    };
+    let total = d.lines.get(d.line).map(|l| l.chars().count()).unwrap_or(0) as f32;
+    if d.char_t * 55.0 < total {
+        d.char_t = total / 55.0 + 1.0;
+    } else if d.line + 1 < d.lines.len() {
+        d.line += 1;
+        d.char_t = 0.0;
+    } else {
+        ui_state.dialogue = None;
+    }
+}
+
+/// Desenha a caixa de diálogo. Devolve true se o botão de continuar foi clicado.
+pub fn draw_dialogue(ctx: &egui::Context, atlas: &Atlas, d: &Dialogue) -> bool {
+    let mut advance = false;
+    egui::Area::new(egui::Id::new("dialogue_box"))
+        .anchor(Align2::CENTER_BOTTOM, [0.0, -22.0])
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(0x12, 0x0f, 0x1b, 246))
+                .stroke(Stroke::new(1.2, fill_alpha(GOLD, 0.5)))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_width(820.0);
+                    ui.horizontal(|ui| {
+                        let (prect, _) = ui.allocate_exact_size(vec2(92.0, 122.0), Sense::hover());
+                        let p = ui.painter();
+                        p.rect_filled(prect, CornerRadius::same(10), Color32::from_rgb(0x0d, 0x0b, 0x15));
+                        p.rect_stroke(prect, CornerRadius::same(10), panel_border(0.3), egui::StrokeKind::Inside);
+                        let key = format!("npc:{}", d.npc_id);
+                        let uv = atlas.get(&key);
+                        let icon = Rect::from_center_size(prect.center(), vec2(64.0, 100.0));
+                        render::draw_uv(p, atlas, uv, icon, Color32::WHITE, false);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(690.0);
+                            ui.label(RichText::new(&d.npc_name).font(f_title_semi(22.0)).color(GOLD_BRIGHT));
+                            ui.add_space(4.0);
+                            let line = d.lines.get(d.line).cloned().unwrap_or_default();
+                            let total = line.chars().count();
+                            let shown = ((d.char_t * 55.0) as usize).min(total);
+                            let visible: String = line.chars().take(shown).collect();
+                            ui.label(RichText::new(visible).font(f_text(17.0)).color(TEXT));
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let label = if d.line + 1 >= d.lines.len() { "Fechar (E)" } else { "Continuar (E)" };
+                                let btn = egui::Button::new(RichText::new(label).font(f_pixel(17.0)).color(GOLD_BRIGHT))
+                                    .fill(Color32::from_rgb(0x26, 0x1e, 0x38))
+                                    .stroke(panel_border(0.45))
+                                    .corner_radius(CornerRadius::same(6));
+                                if ui.add(btn).clicked() {
+                                    advance = true;
+                                }
+                                if shown < total {
+                                    ui.label(RichText::new("...").font(f_pixel(17.0)).color(GOLD));
+                                }
+                            });
+                        });
+                    });
+                });
+        });
+    advance
+}
+
+// Inventário e criação ------------------------------------------------------------
+
+pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state: &mut UiState) -> bool {
+    let mut close = false;
+    let mut swap_slot: Option<usize> = None;
+    let mut select_slot: Option<usize> = None;
+    let mut clicked_recipe: Option<usize> = None;
+    let screen = ctx.screen_rect();
+    dim_screen(ctx, 0.66, Color32::from_rgb(4, 3, 9));
+    let panel_w = (screen.width() - 84.0).clamp(860.0, 1070.0);
+    let list_h = (screen.height() - 280.0).clamp(220.0, 400.0);
+
+    egui::Area::new(egui::Id::new("inv_panel"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(0x12, 0x0f, 0x1b, 248))
+                .stroke(Stroke::new(1.2, fill_alpha(GOLD, 0.45)))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(panel_w);
+                    // cabeçalho
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Inventário").font(f_title(25.0)).color(GOLD_BRIGHT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn = egui::Button::new(RichText::new("Fechar (Esc)").font(f_pixel(16.0)).color(MUTED))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(panel_border(0.2))
+                                .corner_radius(CornerRadius::same(6));
+                            if ui.add(btn).clicked() {
+                                close = true;
+                            }
+                            ui.label(RichText::new("Clique num item da mochila para trocar com o espaço selecionado do atalho").font(f_medium(12.0)).color(FAINT));
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    let gap = 24.0;
+                    let left_w = 540.0;
+                    let right_w = panel_w - left_w - gap;
+                    ui.horizontal_top(|ui| {
+                        // ── coluna esquerda: grade de espaços ──────────────────
+                        ui.vertical(|ui| {
+                            ui.set_width(left_w);
+                            let slot = 48.0;
+                            let sgap = 6.0;
+                            for row in 0..4usize {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = sgap;
+                                    for col in 0..10usize {
+                                        let i = row * 10 + col;
+                                        let (r, resp) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
+                                        let stack = g.inv.slots.get(i).and_then(|s| s.clone());
+                                        let selected = g.selected == i;
+                                        let number = if i < HOTBAR { Some(if i == 9 { 0 } else { i + 1 }) } else { None };
+                                        draw_slot(ui.painter(), atlas, &g.data, r, stack.as_ref(), selected, resp.hovered(), number);
+                                        if i >= HOTBAR && resp.hovered() {
+                                            ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.4, fill_alpha(GOLD_BRIGHT, 0.6)), egui::StrokeKind::Inside);
+                                        }
+                                        if resp.clicked() {
+                                            if i < HOTBAR {
+                                                select_slot = Some(i);
+                                            } else {
+                                                swap_slot = Some(i);
+                                            }
+                                        }
+                                        if let Some(st) = stack {
+                                            let item = st.item.clone();
+                                            resp.on_hover_ui(|ui| item_tooltip(ui, &g.data, &item));
+                                        }
+                                    }
+                                });
+                                ui.add_space(sgap);
+                            }
+                            ui.add_space(2.0);
+                            ui.label(RichText::new("Primeira linha: atalho (teclas 1-0)  ·  Demais linhas: mochila").font(f_medium(12.0)).color(FAINT));
+                            ui.add_space(10.0);
+                            // detalhes do item selecionado
+                            if let Some(st) = g.inv.slots.get(g.selected).and_then(|s| s.clone()) {
+                                if let Some(def) = g.data.item(&st.item).cloned() {
+                                    Frame::new()
+                                        .fill(Color32::from_rgba_unmultiplied(0x0d, 0x0b, 0x15, 205))
+                                        .stroke(panel_border(0.2))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::same(10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(left_w - 22.0);
+                                            ui.horizontal(|ui| {
+                                                let (ir, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
+                                                paint_item(ui.painter(), atlas, &g.data, &st.item, ir.shrink(2.0), Color32::WHITE);
+                                                ui.vertical(|ui| {
+                                                    ui.label(RichText::new(format!("{}  x{}", def.name, st.count)).font(f_semi(15.0)).color(GOLD_BRIGHT));
+                                                    ui.label(RichText::new(&def.desc).font(f_text(12.5)).color(MUTED));
+                                                });
+                                            });
+                                        });
+                                }
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        // divisor vertical
+                        let (dr, _) = ui.allocate_exact_size(vec2(1.0, 392.0), Sense::hover());
+                        ui.painter().rect_filled(dr, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18));
+                        ui.add_space(6.0);
+
+                        // ── coluna direita: criação ────────────────────────────
+                        ui.vertical(|ui| {
+                            ui.set_width(right_w);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Criação").font(f_title(25.0)).color(GOLD_BRIGHT));
+                            });
+                            let stations = g.stations();
+                            let st_txt = if stations.is_empty() {
+                                "Nenhuma".to_string()
+                            } else {
+                                stations.iter().map(|s| crate::inventory::station_label(s)).collect::<Vec<_>>().join(", ")
+                            };
+                            ui.label(RichText::new(format!("Estações por perto: {st_txt}")).font(f_medium(12.5)).color(if stations.is_empty() { FAINT } else { OK }));
+                            ui.add_space(6.0);
+
+                            let craftable: Vec<bool> = g.data.recipes.iter().map(|r| g.inv.can_craft(r, &stations)).collect();
+                            let mut order: Vec<usize> = (0..g.data.recipes.len()).collect();
+                            order.sort_by_key(|&i| (!craftable[i], i));
+                            let n_ready = craftable.iter().filter(|&&c| c).count();
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("craft_scroll")
+                                .max_height(list_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_width(right_w - 14.0);
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    let row_w = right_w - 16.0;
+                                    for &idx in &order {
+                                        let recipe = &g.data.recipes[idx];
+                                        let can = craftable[idx];
+                                        let (r, resp) = ui.allocate_exact_size(vec2(row_w, 54.0), Sense::click());
+                                        let hovered = resp.hovered();
+                                        let p = ui.painter();
+                                        let bg = if can {
+                                            if hovered { Color32::from_rgb(0x2d, 0x25, 0x38) } else { Color32::from_rgba_unmultiplied(0x1e, 0x1a, 0x2a, 240) }
+                                        } else if hovered {
+                                            Color32::from_rgba_unmultiplied(0x1c, 0x17, 0x29, 230)
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(0x15, 0x12, 0x1f, 190)
+                                        };
+                                        p.rect_filled(r, CornerRadius::same(8), bg);
+                                        let bcol = if can {
+                                            fill_alpha(GOLD, if hovered { 0.85 } else { 0.38 })
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 34 } else { 16 })
+                                        };
+                                        p.rect_stroke(r, CornerRadius::same(8), Stroke::new(if hovered && can { 1.6 } else { 1.0 }, bcol), egui::StrokeKind::Inside);
+                                        // faixa lateral verde/dourada para craftáveis
+                                        if can {
+                                            p.rect_filled(Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 8.0), pos2(r.left() + 4.0, r.bottom() - 8.0)), CornerRadius::same(2), Color32::from_rgb(0x74, 0xd0, 0x8c));
+                                        }
+                                        let icon = Rect::from_min_size(r.min + vec2(10.0, 9.0), vec2(36.0, 36.0));
+                                        let tint = if can { Color32::WHITE } else { Color32::from_rgba_unmultiplied(205, 205, 215, 120) };
+                                        paint_item(p, atlas, &g.data, &recipe.out, icon, tint);
+                                        let name = g.data.item(&recipe.out).map(|d| d.name.clone()).unwrap_or_else(|| recipe.out.clone());
+                                        p.text(pos2(r.left() + 54.0, r.top() + 17.0), Align2::LEFT_CENTER, format!("{name}  x{}", recipe.count), f_semi(14.5), if can { TEXT } else { Color32::from_rgb(0xb6, 0xae, 0xc0) });
+                                        if let Some(st) = &recipe.station {
+                                            let owned = stations.iter().any(|s| s == st);
+                                            p.text(pos2(r.right() - 9.0, r.top() + 16.0), Align2::RIGHT_CENTER, crate::inventory::station_label(st), f_medium(11.0), if owned { OK } else { WARN });
+                                        }
+                                        // materiais
+                                        let mut x = r.left() + 54.0;
+                                        let max_x = r.right() - 8.0;
+                                        let mut truncated = false;
+                                        for n in &recipe.needs {
+                                            let have = g.inv.count(&n.item);
+                                            let ok = have >= n.count;
+                                            let short = g.data.item(&n.item).map(|d| d.name.clone()).unwrap_or_else(|| n.item.clone());
+                                            let txt = format!("{}/{} {}", have.min(n.count), n.count, short);
+                                            let galley = p.layout_no_wrap(txt, f_medium(11.5), if ok { Color32::from_rgb(0x9f, 0xbb, 0x9d) } else { BAD });
+                                            let w = galley.size().x;
+                                            if x + w > max_x {
+                                                truncated = true;
+                                                break;
+                                            }
+                                            p.galley(pos2(x, r.top() + 28.5), galley, Color32::WHITE);
+                                            x += w + 9.0;
+                                        }
+                                        if truncated {
+                                            p.text(pos2(max_x, r.top() + 36.0), Align2::RIGHT_CENTER, "...", f_medium(11.5), FAINT);
+                                        }
+                                        if hovered && can {
+                                            ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.4, fill_alpha(GOLD_BRIGHT, 0.5)), egui::StrokeKind::Inside);
+                                        }
+                                        if resp.clicked() {
+                                            clicked_recipe = Some(idx);
+                                        }
+                                        // tooltip com detalhes completos
+                                        resp.on_hover_ui(|ui| {
+                                            ui.set_max_width(280.0);
+                                            ui.label(RichText::new(&name).font(f_semi(15.0)).color(GOLD_BRIGHT));
+                                            if let Some(def) = g.data.item(&recipe.out) {
+                                                if !def.desc.is_empty() {
+                                                    ui.label(RichText::new(&def.desc).font(f_text(12.5)).color(MUTED));
+                                                }
+                                            }
+                                            ui.add_space(4.0);
+                                            ui.label(RichText::new("Materiais:").font(f_semi(12.5)).color(TEXT));
+                                            for n in &recipe.needs {
+                                                let have = g.inv.count(&n.item);
+                                                let ok = have >= n.count;
+                                                let short = g.data.item(&n.item).map(|d| d.name.clone()).unwrap_or_else(|| n.item.clone());
+                                                ui.label(RichText::new(format!("• {} {}/{}", short, have.min(n.count), n.count)).font(f_medium(12.5)).color(if ok { OK } else { BAD }));
+                                            }
+                                            if let Some(st) = &recipe.station {
+                                                let owned = stations.iter().any(|s| s == st);
+                                                ui.label(RichText::new(format!("Estação: {} {}", crate::inventory::station_label(st), if owned { "(por perto)" } else { "(ausente)" })).font(f_medium(12.5)).color(if owned { OK } else { WARN }));
+                                            }
+                                            let hint = if can { "Clique para criar" } else { "Materiais ou estação insuficientes" };
+                                            ui.label(RichText::new(hint).font(f_medium(12.0)).color(if can { GOLD } else { FAINT }));
+                                        });
+                                    }
+                                });
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("{n_ready} receita(s) pronta(s) para criar  ·  I / Esc fecha")).font(f_medium(12.0)).color(FAINT));
+                        });
+                    });
+                });
+        });
+
+    if let Some(i) = select_slot {
+        if g.selected != i {
+            g.selected = i;
+            ui_state.hotbar_pulse = 0.0;
+        }
+    }
+    if let Some(i) = swap_slot {
+        if i != g.selected && i < g.inv.slots.len() && g.selected < g.inv.slots.len() {
+            g.inv.slots.swap(i, g.selected);
+            ui_state.hotbar_pulse = 0.0;
+        }
+    }
+    if let Some(idx) = clicked_recipe {
+        if let Err(e) = g.craft(idx) {
+            g.toast(e);
+        }
+    }
+    close
+}
+
+// Pausa e morte ------------------------------------------------------------------
+
+pub fn draw_pause(ctx: &egui::Context, g: &Game) -> PauseAction {
+    let mut action = PauseAction::None;
+    dim_screen(ctx, 0.62, Color32::from_rgb(4, 3, 9));
+    egui::Area::new(egui::Id::new("pause_panel"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(0x12, 0x0f, 0x1b, 248))
+                .stroke(Stroke::new(1.2, fill_alpha(GOLD, 0.45)))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::same(26))
+                .show(ui, |ui| {
+                    ui.set_width(380.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("Jogo pausado").font(f_title(36.0)).color(GOLD_BRIGHT));
+                        ui.add_space(2.0);
+                        let pty = (g.player.cy() / crate::world::TILE).floor() as i32;
+                        ui.label(
+                            RichText::new(format!(
+                                "Dia {}  ·  {}  ·  Vida {}/{}  ·  Abates {}",
+                                g.world.day,
+                                depth_pt(g.world.depth_label(pty, &g.data)),
+                                g.player.hp.ceil().max(0.0) as i32,
+                                g.player.max_hp,
+                                g.stats.enemies_killed
+                            ))
+                            .font(f_medium(13.0))
+                            .color(MUTED),
+                        );
+                        ui.add_space(22.0);
+                        if styled_button(ui, "Continuar", true, vec2(330.0, 50.0), f_title_semi(19.0)).clicked() {
+                            action = PauseAction::Resume;
+                        }
+                        ui.add_space(10.0);
+                        if styled_button(ui, "Salvar jogo", false, vec2(330.0, 46.0), f_title_semi(18.0)).clicked() {
+                            action = PauseAction::Save;
+                        }
+                        ui.add_space(10.0);
+                        if styled_button(ui, "Salvar e sair", false, vec2(330.0, 46.0), f_title_semi(18.0)).clicked() {
+                            action = PauseAction::SaveQuit;
+                        }
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("Dica: tochas afastam a escuridão — e slimes soltam gel para fazê-las.").font(f_text(12.0)).color(FAINT));
+                    });
+                });
+        });
+    action
+}
+
+pub fn draw_death(ctx: &egui::Context, g: &Game, t: f32) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("death_layer"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let p = ui.painter();
+            let pulse = 0.5 + 0.5 * (t * 2.4).sin();
+            p.rect_filled(Rect::from_min_size(screen.min, screen.size()), 0.0, Color32::from_rgba_unmultiplied(46, 6, 12, (150.0 + 20.0 * pulse) as u8));
+        });
+    egui::Area::new(egui::Id::new("death_text"))
+        .anchor(Align2::CENTER_CENTER, [0.0, -20.0])
+        .order(Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(640.0, 90.0), Sense::hover());
+                let p = ui.painter();
+                p.text(r.center() + vec2(4.0, 5.0), Align2::CENTER_CENTER, "Você morreu", f_title(68.0), Color32::from_rgba_unmultiplied(0, 0, 0, 200));
+                p.text(r.center(), Align2::CENTER_CENTER, "Você morreu", f_title(68.0), Color32::from_rgb(0xff, 0x7a, 0x7e));
+                ui.add_space(8.0);
+                ui.label(RichText::new("Renascendo na vila...").font(f_pixel(24.0)).color(TEXT));
+                ui.add_space(14.0);
+                let total = 2.8f32;
+                let frac = (1.0 - g.player.respawn_t / total).clamp(0.0, 1.0);
+                let (bar, _) = ui.allocate_exact_size(vec2(360.0, 14.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(bar, CornerRadius::same(5), Color32::from_rgba_unmultiplied(10, 6, 10, 200));
+                let fill = Rect::from_min_size(bar.min + vec2(2.0, 2.0), vec2((bar.width() - 4.0) * frac, bar.height() - 4.0));
+                p.rect_filled(fill, CornerRadius::same(3), Color32::from_rgb(0xe9, 0x57, 0x60));
+                p.rect_stroke(bar, CornerRadius::same(5), panel_border(0.45), egui::StrokeKind::Inside);
+                ui.add_space(10.0);
+                ui.label(RichText::new("Seus itens continuam com você. Cuidado com a lava e com o Inferno.").font(f_text(13.5)).color(MUTED));
+            });
+        });
+}

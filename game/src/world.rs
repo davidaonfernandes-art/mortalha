@@ -1,0 +1,1191 @@
+//! Mundo em tiles: definições, geração procedural (superfície, biomas,
+//! cavernas, minérios, Inferno, baús) e iluminação (céu + luz de blocos).
+
+use crate::inventory::Stack;
+use std::collections::HashMap;
+
+pub const TILE: f32 = 16.0;
+pub const HELL_Y: usize = 310;
+
+// Ids de tiles ----------------------------------------------------------------
+pub const AIR: u8 = 0;
+pub const DIRT: u8 = 1;
+pub const GRASS: u8 = 2;
+pub const STONE: u8 = 3;
+pub const SAND: u8 = 4;
+pub const SANDSTONE: u8 = 5;
+pub const SNOW: u8 = 6;
+pub const WOOD: u8 = 7;
+pub const LEAVES: u8 = 8;
+pub const COPPER: u8 = 9;
+pub const IRON: u8 = 10;
+pub const GOLD: u8 = 11;
+pub const HELLSTONE: u8 = 12;
+pub const ASH: u8 = 13;
+pub const PLANKS: u8 = 14;
+pub const BRICKS: u8 = 15;
+pub const TORCH: u8 = 16;
+pub const WORKBENCH: u8 = 17;
+pub const FURNACE: u8 = 18;
+pub const ANVIL: u8 = 19;
+pub const CHEST: u8 = 20;
+pub const LIFE_CRYSTAL: u8 = 21;
+pub const WATER: u8 = 22;
+pub const LAVA: u8 = 23;
+pub const OBSIDIAN_BRICKS: u8 = 24;
+pub const MUSHROOM: u8 = 25;
+pub const HERB: u8 = 26;
+
+pub struct TileDef {
+    pub name: &'static str,
+    pub solid: bool,
+    pub hardness: f32,
+    pub min_power: f32,
+    /// Item derrubado ao minerar ("" = nada).
+    pub drop: &'static str,
+    pub light: u8,
+    /// 0 = nenhum, 1 = água, 2 = lava.
+    pub liquid: u8,
+    /// Pode ser minerado/removido.
+    pub mineable: bool,
+}
+
+const fn t(name: &'static str, solid: bool, hardness: f32, drop: &'static str) -> TileDef {
+    TileDef {
+        name,
+        solid,
+        hardness,
+        min_power: 0.0,
+        drop,
+        light: 0,
+        liquid: 0,
+        mineable: true,
+    }
+}
+
+static DEFS: [TileDef; 27] = [
+    /* 0 AIR */ t("air", false, 0.0, ""),
+    /* 1 DIRT */ t("dirt", true, 0.25, "dirt"),
+    /* 2 GRASS */ t("grass", true, 0.30, "dirt"),
+    /* 3 STONE */ t("stone", true, 0.50, "stone"),
+    /* 4 SAND */ t("sand", true, 0.20, "sand"),
+    /* 5 SANDSTONE */ t("sandstone", true, 0.40, "sand"),
+    /* 6 SNOW */ t("snow", true, 0.20, "snow"),
+    /* 7 WOOD */ t("wood", true, 0.55, "wood"),
+    /* 8 LEAVES */ t("leaves", false, 0.10, ""),
+    /* 9 COPPER */ t("copper_ore", true, 0.65, "copper_ore"),
+    /* 10 IRON */ t("iron_ore", true, 0.85, "iron_ore"),
+    /* 11 GOLD */ t("gold_ore", true, 1.10, "gold_ore"),
+    /* 12 HELLSTONE */ TileDef {
+        name: "hellstone",
+        solid: true,
+        hardness: 1.80,
+        min_power: 1.5,
+        drop: "hellstone_ore",
+        light: 3,
+        liquid: 0,
+        mineable: true,
+    },
+    /* 13 ASH */ t("ash", true, 0.28, "ash"),
+    /* 14 PLANKS */ t("planks", true, 0.40, "planks"),
+    /* 15 BRICKS */ t("stone_bricks", true, 0.60, "stone_bricks"),
+    /* 16 TORCH */ TileDef {
+        name: "torch",
+        solid: false,
+        hardness: 0.05,
+        min_power: 0.0,
+        drop: "torch",
+        light: 14,
+        liquid: 0,
+        mineable: true,
+    },
+    /* 17 WORKBENCH */ t("workbench", true, 0.35, "workbench"),
+    /* 18 FURNACE */ TileDef {
+        name: "furnace",
+        solid: true,
+        hardness: 0.50,
+        min_power: 0.0,
+        drop: "furnace",
+        light: 10,
+        liquid: 0,
+        mineable: true,
+    },
+    /* 19 ANVIL */ t("anvil", true, 0.50, "anvil"),
+    /* 20 CHEST */ TileDef {
+        name: "chest",
+        solid: true,
+        hardness: 0.40,
+        min_power: 0.0,
+        drop: "",
+        light: 0,
+        liquid: 0,
+        mineable: true,
+    },
+    /* 21 LIFE_CRYSTAL */ TileDef {
+        name: "life_crystal",
+        solid: true,
+        hardness: 0.60,
+        min_power: 0.0,
+        drop: "life_crystal",
+        light: 9,
+        liquid: 0,
+        mineable: true,
+    },
+    /* 22 WATER */ TileDef {
+        name: "water",
+        solid: false,
+        hardness: 0.0,
+        min_power: 0.0,
+        drop: "",
+        light: 0,
+        liquid: 1,
+        mineable: false,
+    },
+    /* 23 LAVA */ TileDef {
+        name: "lava",
+        solid: false,
+        hardness: 0.0,
+        min_power: 0.0,
+        drop: "",
+        light: 12,
+        liquid: 2,
+        mineable: false,
+    },
+    /* 24 OBSIDIAN_BRICKS */ t("obsidian_bricks", true, 0.90, "obsidian_bricks"),
+    /* 25 MUSHROOM */ t("mushroom", false, 0.05, "mushroom"),
+    /* 26 HERB */ t("herb", false, 0.05, "herb"),
+];
+
+pub fn tile_def(id: u8) -> &'static TileDef {
+    &DEFS[id as usize]
+}
+
+pub fn tile_by_name(name: &str) -> Option<u8> {
+    DEFS.iter().position(|d| d.name == name).map(|i| i as u8)
+}
+
+// PRNG e ruído ----------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed ^ 0xA0761D6478BD642F)
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        // splitmix64
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+    pub fn f32(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    pub fn range(&mut self, lo: i32, hi: i32) -> i32 {
+        if hi <= lo {
+            return lo;
+        }
+        lo + (self.next_u64() % (hi - lo) as u64) as i32
+    }
+    pub fn chance(&mut self, p: f32) -> bool {
+        self.f32() < p
+    }
+}
+
+fn hash_u64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
+    x ^ (x >> 31)
+}
+
+fn hash2(x: i32, y: i32, seed: u64) -> f32 {
+    let h = hash_u64(
+        seed ^ (x as i64 as u64).wrapping_mul(0x9E3779B1) ^ (y as i64 as u64).wrapping_mul(0x85EBCA77),
+    );
+    (h >> 40) as f32 / (1u32 << 24) as f32
+}
+
+fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn noise1(x: f32, seed: u64) -> f32 {
+    let xi = x.floor();
+    let f = x - xi;
+    let a = hash2(xi as i32, 0, seed);
+    let b = hash2(xi as i32 + 1, 0, seed);
+    a + (b - a) * smooth(f)
+}
+
+pub fn noise2(x: f32, y: f32, seed: u64) -> f32 {
+    let xi = x.floor();
+    let yi = y.floor();
+    let fx = smooth(x - xi);
+    let fy = smooth(y - yi);
+    let (x0, y0) = (xi as i32, yi as i32);
+    let a = hash2(x0, y0, seed);
+    let b = hash2(x0 + 1, y0, seed);
+    let c = hash2(x0, y0 + 1, seed);
+    let d = hash2(x0 + 1, y0 + 1, seed);
+    let top = a + (b - a) * fx;
+    let bot = c + (d - c) * fx;
+    top + (bot - top) * fy
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Biome {
+    Forest,
+    Desert,
+    Snow,
+}
+
+#[derive(Clone, Debug)]
+pub struct Chest {
+    pub items: Vec<Stack>,
+}
+
+pub struct World {
+    pub w: usize,
+    pub h: usize,
+    pub tiles: Vec<u8>,
+    pub sky: Vec<u8>,
+    pub blk: Vec<u8>,
+    pub light_dirty: bool,
+    pub seed: u64,
+    pub spawn_x: f32,
+    pub spawn_y: f32,
+    pub spawn_tile: (usize, usize),
+    pub chests: HashMap<(i32, i32), Chest>,
+    /// Segundos dentro do ciclo dia+noite.
+    pub time: f32,
+    pub day: u32,
+    pub biome_at: Vec<Biome>,
+    pub surface_at: Vec<usize>,
+}
+
+impl World {
+    pub fn generate(seed: u64) -> Self {
+        let w = 700usize;
+        let h = 360usize;
+        let mut rng = Rng::new(seed);
+        let tiles = vec![AIR; w * h];
+        let mut world = World {
+            w,
+            h,
+            tiles,
+            sky: vec![0; w * h],
+            blk: vec![0; w * h],
+            light_dirty: true,
+            seed,
+            spawn_x: 0.0,
+            spawn_y: 0.0,
+            spawn_tile: (w / 2, 0),
+            chests: HashMap::new(),
+            time: 60.0,
+            day: 1,
+            biome_at: vec![Biome::Forest; w],
+            surface_at: vec![110; w],
+        };
+        world.build_terrain(&mut rng);
+        world.carve_caves(&mut rng);
+        world.build_hell(&mut rng);
+        world.place_ores(&mut rng);
+        world.place_liquids(&mut rng);
+        world.place_decor(&mut rng);
+        world.place_crystals_and_chests(&mut rng);
+        world.place_trees(&mut rng);
+        world.finish_spawn();
+        world.recompute_light();
+        world
+    }
+
+    #[inline]
+    pub fn idx(&self, x: usize, y: usize) -> usize {
+        y * self.w + x
+    }
+
+    #[inline]
+    pub fn get(&self, x: usize, y: usize) -> u8 {
+        if x >= self.w || y >= self.h {
+            return STONE;
+        }
+        self.tiles[y * self.w + x]
+    }
+
+    /// Tile em coordenadas possivelmente fora do mundo (fora = pedra, topo = ar).
+    #[inline]
+    pub fn tile_i(&self, x: i32, y: i32) -> u8 {
+        if y < 0 {
+            return AIR;
+        }
+        if x < 0 || y as usize >= self.h || x as usize >= self.w {
+            return STONE;
+        }
+        self.tiles[y as usize * self.w + x as usize]
+    }
+
+    #[inline]
+    pub fn solid_i(&self, x: i32, y: i32) -> bool {
+        if y < 0 {
+            return false;
+        }
+        if x < 0 || y as usize >= self.h || x as usize >= self.w {
+            return true;
+        }
+        tile_def(self.tiles[y as usize * self.w + x as usize]).solid
+    }
+
+    #[inline]
+    pub fn solid_at_px(&self, px: f32, py: f32) -> bool {
+        let tx = (px / TILE).floor() as i32;
+        let ty = (py / TILE).floor() as i32;
+        self.solid_i(tx, ty)
+    }
+
+    pub fn set(&mut self, x: usize, y: usize, id: u8) {
+        if x < self.w && y < self.h {
+            self.tiles[y * self.w + x] = id;
+            self.light_dirty = true;
+        }
+    }
+
+    pub fn is_hell(&self, y: usize) -> bool {
+        y >= HELL_Y
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Geração
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fn build_terrain(&mut self, rng: &mut Rng) {
+        let (w, h) = (self.w, self.h);
+        for x in 0..w {
+            let xf = x as f32;
+            let base = 122.0
+                + (noise1(xf * 0.0065, self.seed ^ 0x11) - 0.5) * 70.0
+                + (noise1(xf * 0.028, self.seed ^ 0x22) - 0.5) * 16.0;
+            let sy = (base.round() as i32).clamp(70, 190) as usize;
+            self.surface_at[x] = sy;
+            let b = noise1(xf * 0.0045 + 3.3, self.seed ^ 0x33);
+            let biome = if b < 0.36 {
+                Biome::Snow
+            } else if b > 0.64 {
+                Biome::Desert
+            } else {
+                Biome::Forest
+            };
+            self.biome_at[x] = biome;
+
+            let dirt_depth = 5 + (noise1(xf * 0.08, self.seed ^ 0x44) * 5.0) as usize;
+            let sand_depth = 7 + (noise1(xf * 0.06, self.seed ^ 0x45) * 4.0) as usize;
+            let sand_bottom = sand_depth + 5;
+            for y in sy..h {
+                let d = y - sy;
+                let tile = match biome {
+                    Biome::Desert => {
+                        if d == 0 || d < sand_depth {
+                            SAND
+                        } else if d < sand_bottom {
+                            SANDSTONE
+                        } else {
+                            STONE
+                        }
+                    }
+                    Biome::Snow => {
+                        if d < 4 {
+                            SNOW
+                        } else if d < 4 + dirt_depth {
+                            DIRT
+                        } else {
+                            STONE
+                        }
+                    }
+                    Biome::Forest => {
+                        if d == 0 {
+                            GRASS
+                        } else if d < 1 + dirt_depth {
+                            DIRT
+                        } else {
+                            STONE
+                        }
+                    }
+                };
+                self.tiles[y * w + x] = tile;
+            }
+            // "leito" de pedra no fundo para nada cair do mundo
+            for y in (h - 3)..h {
+                self.tiles[y * w + x] = STONE;
+            }
+        }
+        // pequenos lagos de superfície em pontos baixos do terreno
+        for _ in 0..3 {
+            let cx = rng.range(40, (w - 40) as i32) as usize;
+            self.fill_pool(cx, 0, WATER, 3);
+        }
+    }
+
+    /// Enche de líquido uma depressão em torno de `cx` (até `depth` tiles acima do fundo).
+    fn fill_pool(&mut self, cx: usize, _cy: usize, liquid: u8, depth: usize) {
+        let w = self.w;
+        let sy = self.surface_at[cx];
+        // acha o primeiro ponto de ar na superfície
+        let mut floor = sy;
+        for y in sy..self.h {
+            if self.get(cx, y) == AIR {
+                floor = y;
+                break;
+            }
+        }
+        if floor == 0 || floor >= self.h {
+            return;
+        }
+        let level = floor.saturating_sub(depth).max(1);
+        // alaga a bacia: enquanto o terreno for mais fundo que o nível, preenche de ar com líquido
+        let mut changed = true;
+        let mut guard = 0;
+        while changed && guard < 40 {
+            changed = false;
+            guard += 1;
+            for x in 1..w - 1 {
+                for y in level..floor + 1 {
+                    if self.tiles[y * w + x] == AIR {
+                        let below = self.tiles[(y + 1) * w + x];
+                        let left = self.tiles[y * w + x - 1];
+                        let right = self.tiles[y * w + x + 1];
+                        let supported = tile_def(below).solid
+                            || below == liquid
+                            || left == liquid
+                            || right == liquid;
+                        if supported && y <= floor {
+                            // só dentro da bacia: precisa de parede sólida por perto ou nível igual
+                            if y == floor || left == liquid || right == liquid || below == liquid {
+                                let edge = tile_def(self.tiles[y * w + x - 1]).solid
+                                    || tile_def(self.tiles[y * w + x + 1]).solid
+                                    || y > level;
+                                if edge {
+                                    self.tiles[y * w + x] = liquid;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn carve_caves(&mut self, rng: &mut Rng) {
+        let (w, h) = (self.w, self.h);
+        let seed = self.seed;
+        for x in 0..w {
+            let xf = x as f32;
+            let sy = self.surface_at[x];
+            let top = sy + 8;
+            for y in top..HELL_Y {
+                let yf = y as f32;
+                // túneis "espaguete": faixa estreita em torno de 0.5 no ruído
+                let n = noise2(xf * 0.042, yf * 0.062, seed ^ 0x101);
+                let band = 0.040 + 0.018 * ((yf - sy as f32) / 200.0).clamp(0.0, 1.0);
+                let tunnel = (n - 0.5).abs() < band;
+                // cavernas maiores
+                let m = noise2(xf * 0.024 + 37.0, yf * 0.036 + 11.0, seed ^ 0x202);
+                let blob = m > 0.69 && y > sy + 20;
+                // salões profundos
+                let k = noise2(xf * 0.055 + 5.0, yf * 0.07 + 9.0, seed ^ 0x303);
+                let hall = k > 0.74 && y > sy + 60;
+                if (tunnel || blob || hall) && self.tiles[y * w + x] != AIR {
+                    self.tiles[y * w + x] = AIR;
+                }
+            }
+        }
+        // túneis artificiais: "vermes" que cavam caminhos sinuosos
+        for _ in 0..70 {
+            let mut x = rng.range(10, (w - 10) as i32) as f32;
+            let sy = self.surface_at[x as usize] as f32;
+            let mut y = sy + rng.range(12, 60) as f32;
+            let mut ang = rng.f32() * std::f32::consts::TAU;
+            let steps = rng.range(80, 200);
+            let radius = 1.0 + rng.f32() * 1.6;
+            for _ in 0..steps {
+                ang += (rng.f32() - 0.5) * 0.55;
+                // tende a descer
+                let down = std::f32::consts::FRAC_PI_2;
+                ang = ang * 0.96 + down * 0.04;
+                x = (x + ang.cos() * 1.1).clamp(4.0, (w - 5) as f32);
+                y = (y + ang.sin() * 0.8).clamp(sy + 8.0, (HELL_Y - 2) as f32);
+                let r = radius.ceil() as i32;
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        if (dx * dx + dy * dy) as f32 <= radius * radius {
+                            let tx = x as i32 + dx;
+                            let ty = y as i32 + dy;
+                            if tx > 2 && ty > 2 && (tx as usize) < w - 2 && (ty as usize) < HELL_Y - 1 {
+                                let sy_here = self.surface_at[tx as usize];
+                                if ty > (sy_here + 7) as i32 {
+                                    self.tiles[ty as usize * w + tx as usize] = AIR;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn build_hell(&mut self, rng: &mut Rng) {
+        let (w, h) = (self.w, self.h);
+        let seed = self.seed;
+        // limpa a região e constrói o piso de cinza
+        let mut floor_at = vec![0usize; w];
+        for x in 0..w {
+            let xf = x as f32;
+            let fl = (h - 20) as f32
+                - (noise1(xf * 0.02 + 7.0, seed ^ 0x404) - 0.5) * 34.0
+                - (noise1(xf * 0.06, seed ^ 0x405) - 0.5) * 8.0;
+            let fl = (fl as usize).clamp(HELL_Y + 10, h - 9);
+            floor_at[x] = fl;
+            for y in HELL_Y..h {
+                self.tiles[y * w + x] = if y >= fl { ASH } else { AIR };
+            }
+            for y in (h - 2)..h {
+                self.tiles[y * w + x] = ASH;
+            }
+            // teto irregular de cinza/pedra na fronteira com o subterrâneo
+            let roof = HELL_Y - 1 - (noise1(xf * 0.05, seed ^ 0x406) * 4.0) as usize;
+            for y in roof..=HELL_Y {
+                self.tiles[y * w + x] = STONE;
+            }
+        }
+        // lagos de lava: onde o piso é mais baixo que o nível h-16
+        let level = h - 16;
+        for x in 0..w {
+            let fl = floor_at[x];
+            if fl > level {
+                for y in level..fl {
+                    self.tiles[y * w + x] = LAVA;
+                }
+            }
+        }
+        // ruínas de tijolos de obsidiana (torres ocas com baú e cristal)
+        for _ in 0..5 {
+            let cx = rng.range(40, (w - 40) as i32) as usize;
+            let base = floor_at[cx];
+            if base > h - 4 {
+                continue;
+            }
+            let tw = 9usize;
+            let th = 9 + rng.range(0, 5) as usize;
+            let x0 = cx.saturating_sub(tw / 2);
+            if x0 + tw >= w {
+                continue;
+            }
+            if base < th + 12 {
+                continue;
+            }
+            let y0 = base - th;
+            // piso interno
+            for x in x0..x0 + tw {
+                for y in base..(base + 3).min(h) {
+                    self.tiles[y * w + x] = OBSIDIAN_BRICKS;
+                }
+                if floor_at[x] < base {
+                    for y in floor_at[x]..base {
+                        self.tiles[y * w + x] = OBSIDIAN_BRICKS;
+                    }
+                }
+            }
+            for y in y0..base {
+                for x in x0..x0 + tw {
+                    let edge = x == x0 || x == x0 + tw - 1 || y == y0;
+                    let door = y >= base - 3 && (x == x0 || x == x0 + tw - 1);
+                    let tile = if edge && !door { OBSIDIAN_BRICKS } else { AIR };
+                    self.tiles[y * w + x] = tile;
+                }
+            }
+            // tesouro
+            let cx_in = x0 + tw / 2;
+            if base >= 2 && base - 1 < h {
+                self.tiles[(base - 1) * w + cx_in] = CHEST;
+                self.chests.insert(
+                    (cx_in as i32, (base - 1) as i32),
+                    Chest {
+                        items: vec![
+                            Stack::new("gold_bar", rng.range(2, 6) as u32),
+                            Stack::new("hellstone_bar", rng.range(1, 4) as u32),
+                            Stack::new("healing_potion", rng.range(1, 4) as u32),
+                            Stack::new("life_crystal", 1),
+                            Stack::new("gold_coin", rng.range(1, 5) as u32),
+                        ],
+                    },
+                );
+            }
+            let cxs = x0 + 2;
+            if base >= 2 {
+                self.tiles[(base - 1) * w + cxs] = LIFE_CRYSTAL;
+            }
+        }
+    }
+
+    fn place_ores(&mut self, rng: &mut Rng) {
+        let w = self.w;
+        let rock = [STONE, DIRT, SANDSTONE, SNOW, SAND];
+        // cobre
+        for _ in 0..300 {
+            let x = rng.range(4, (w - 4) as i32) as usize;
+            let sy = self.surface_at[x];
+            let lo = (sy + 4).min(HELL_Y - 6) as i32;
+            let hi = (HELL_Y - 4) as i32;
+            if hi <= lo {
+                continue;
+            }
+            let y = rng.range(lo, hi) as usize;
+            self.blob(x as i32, y as i32, rng.range(3, 8), COPPER, &rock, rng);
+        }
+        // ferro
+        for _ in 0..240 {
+            let x = rng.range(4, (w - 4) as i32) as usize;
+            let sy = self.surface_at[x];
+            let lo = (sy + 22).min(HELL_Y - 6) as i32;
+            let hi = (HELL_Y - 4) as i32;
+            if hi <= lo {
+                continue;
+            }
+            let y = rng.range(lo, hi) as usize;
+            self.blob(x as i32, y as i32, rng.range(3, 7), IRON, &rock, rng);
+        }
+        // ouro
+        for _ in 0..150 {
+            let x = rng.range(4, (w - 4) as i32) as usize;
+            let sy = self.surface_at[x];
+            let lo = (sy + 62).min(HELL_Y - 6) as i32;
+            let hi = (HELL_Y - 4) as i32;
+            if hi <= lo {
+                continue;
+            }
+            let y = rng.range(lo, hi) as usize;
+            self.blob(x as i32, y as i32, rng.range(2, 6), GOLD, &rock, rng);
+        }
+        // pedra do inferno
+        let ash = [ASH];
+        for _ in 0..90 {
+            let x = rng.range(4, (w - 4) as i32) as usize;
+            let y = rng.range((HELL_Y + 8) as i32, (self.h - 3) as i32);
+            self.blob(x as i32, y, rng.range(3, 7), HELLSTONE, &ash, rng);
+        }
+    }
+
+    fn blob(&mut self, cx: i32, cy: i32, size: i32, tile: u8, replace: &[u8], rng: &mut Rng) {
+        let (w, h) = (self.w, self.h);
+        let mut x = cx;
+        let mut y = cy;
+        for _ in 0..size * 3 {
+            if x > 1 && y > 1 && (x as usize) < w - 1 && (y as usize) < h - 1 {
+                let i = y as usize * w + x as usize;
+                if replace.contains(&self.tiles[i]) {
+                    self.tiles[i] = tile;
+                }
+            }
+            x += rng.range(-1, 2);
+            y += rng.range(-1, 2);
+        }
+    }
+
+    fn place_liquids(&mut self, rng: &mut Rng) {
+        let w = self.w;
+        let mut placed = 0;
+        let mut tries = 0;
+        while placed < 26 && tries < 6000 {
+            tries += 1;
+            let x = rng.range(8, (w - 8) as i32) as usize;
+            let sy = self.surface_at[x];
+            let y = rng.range((sy + 18) as i32, (HELL_Y - 12) as i32) as usize;
+            // procura piso de caverna
+            if self.tiles[y * w + x] != AIR || !tile_def(self.tiles[(y + 1) * w + x]).solid {
+                continue;
+            }
+            if self.tiles[(y - 1) * w + x] != AIR {
+                continue;
+            }
+            let depth = rng.range(2, 4) as usize;
+            let level = y.saturating_sub(depth);
+            // inunda a vizinhança abaixo do nível (BFS limitado)
+            let mut queue = std::collections::VecDeque::new();
+            let mut seen = std::collections::HashSet::new();
+            queue.push_back((x, y));
+            seen.insert((x, y));
+            let mut filled = 0;
+            while let Some((cx, cy)) = queue.pop_front() {
+                if self.tiles[cy * w + cx] != AIR || cy < level || cy > y {
+                    continue;
+                }
+                self.tiles[cy * w + cx] = WATER;
+                filled += 1;
+                if filled > 140 {
+                    break;
+                }
+                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1)] {
+                    let nx = cx as i32 + dx;
+                    let ny = cy as i32 + dy;
+                    if nx > 0 && ny > 0 && (nx as usize) < w - 1 && ny < y as i32 + 1 {
+                        let key = (nx as usize, ny as usize);
+                        if seen.insert(key) && self.tiles[ny as usize * w + nx as usize] == AIR {
+                            queue.push_back(key);
+                        }
+                    }
+                }
+            }
+            if filled > 0 {
+                placed += 1;
+            }
+        }
+    }
+
+    fn place_decor(&mut self, rng: &mut Rng) {
+        let (w, h) = (self.w, self.h);
+        for x in 0..w {
+            let sy = self.surface_at[x];
+            if sy < 10 {
+                continue;
+            }
+            // ervas na superfície
+            if self.tiles[sy * w + x] == GRASS && self.tiles[(sy - 1) * w + x] == AIR && rng.chance(0.10) {
+                self.tiles[(sy - 1) * w + x] = HERB;
+            }
+        }
+        // cogumelos em cavernas
+        let mut count = 0;
+        let mut tries = 0;
+        while count < 180 && tries < 8000 {
+            tries += 1;
+            let x = rng.range(4, (w - 4) as i32) as usize;
+            let sy = self.surface_at[x];
+            let lo = (sy + 10) as i32;
+            let hi = (HELL_Y - 2) as i32;
+            if hi <= lo {
+                continue;
+            }
+            let y = rng.range(lo, hi) as usize;
+            if self.tiles[y * w + x] == AIR
+                && self.tiles[(y - 1) * w + x] == AIR
+                && matches!(self.tiles[(y + 1) * w + x], DIRT | STONE | ASH | SANDSTONE)
+            {
+                self.tiles[y * w + x] = MUSHROOM;
+                count += 1;
+            }
+        }
+        let _ = h;
+    }
+
+    fn place_crystals_and_chests(&mut self, rng: &mut Rng) {
+        let (w, h) = (self.w, self.h);
+        // cristais de vida em cavernas
+        let mut placed = 0;
+        let mut tries = 0;
+        while placed < 26 && tries < 12000 {
+            tries += 1;
+            let x = rng.range(6, (w - 6) as i32) as usize;
+            let sy = self.surface_at[x];
+            let lo = (sy + 26) as i32;
+            let hi = (HELL_Y - 4) as i32;
+            if hi <= lo {
+                continue;
+            }
+            let y = rng.range(lo, hi) as usize;
+            if self.tiles[y * w + x] == AIR
+                && self.tiles[(y - 1) * w + x] == AIR
+                && tile_def(self.tiles[(y + 1) * w + x]).solid
+            {
+                self.tiles[y * w + x] = LIFE_CRYSTAL;
+                placed += 1;
+            }
+        }
+        // baús espalhados pelo subsolo
+        let mut placed = 0;
+        tries = 0;
+        while placed < 34 && tries < 14000 {
+            tries += 1;
+            let x = rng.range(6, (w - 6) as i32) as usize;
+            let sy = self.surface_at[x];
+            let lo = (sy + 14) as i32;
+            let hi = (HELL_Y - 8) as i32;
+            if hi <= lo {
+                continue;
+            }
+            let y = rng.range(lo, hi) as usize;
+            if self.tiles[y * w + x] != AIR
+                || self.tiles[(y - 1) * w + x] != AIR
+                || !tile_def(self.tiles[(y + 1) * w + x]).solid
+            {
+                continue;
+            }
+            self.tiles[y * w + x] = CHEST;
+            let mut items = Vec::new();
+            // pilhas de loot
+            let n = rng.range(2, 5);
+            for _ in 0..n {
+                let item = match rng.range(0, 12) {
+                    0 => ("torch", rng.range(3, 9) as u32),
+                    1 => ("copper_bar", rng.range(2, 6) as u32),
+                    2 => ("iron_bar", rng.range(1, 5) as u32),
+                    3 => ("gold_bar", rng.range(1, 3) as u32),
+                    4 => ("healing_potion", rng.range(1, 3) as u32),
+                    5 => ("gel", rng.range(2, 8) as u32),
+                    6 => ("mushroom", rng.range(1, 4) as u32),
+                    7 => ("copper_coin", rng.range(8, 25) as u32),
+                    8 => ("silver_coin", rng.range(1, 6) as u32),
+                    9 => ("gold_coin", 1),
+                    10 => ("torch", rng.range(4, 12) as u32),
+                    _ => ("planks", rng.range(4, 12) as u32),
+                };
+                items.push(Stack::new(item.0, item.1));
+            }
+            if rng.chance(0.30) {
+                items.push(Stack::new("life_crystal", 1));
+            }
+            // evita itens duplicados no mesmo baú (soma as pilhas)
+            let mut merged: Vec<Stack> = Vec::new();
+            for it in items {
+                if let Some(e) = merged.iter_mut().find(|s| s.item == it.item) {
+                    e.count += it.count;
+                } else {
+                    merged.push(it);
+                }
+            }
+            self.chests.insert((x as i32, y as i32), Chest { items: merged });
+            placed += 1;
+        }
+        let _ = h;
+    }
+
+    fn place_trees(&mut self, rng: &mut Rng) {
+        let w = self.w;
+        let mut last = 0i32;
+        for x in 3..w - 3 {
+            let sy = self.surface_at[x];
+            if sy < 12 || self.tiles[sy * w + x] != GRASS {
+                continue;
+            }
+            if (x as i32) - last < 4 {
+                continue;
+            }
+            if !(rng.chance(0.30) && self.tiles[(sy - 1) * w + x] == AIR) {
+                continue;
+            }
+            last = x as i32;
+            let height = rng.range(4, 8) as usize;
+            for i in 1..=height {
+                if sy > i && self.tiles[(sy - i) * w + x] == AIR {
+                    self.tiles[(sy - i) * w + x] = WOOD;
+                }
+            }
+            let top = sy - height;
+            let r = 2 + rng.range(0, 2) as usize;
+            for dy in 0..=r {
+                for dx in -(r as i32)..=(r as i32) {
+                    if dx * dx + (dy as i32) * (dy as i32) > (r * r + 1) as i32 {
+                        continue;
+                    }
+                    let nx = x as i32 + dx;
+                    let ny = top as i32 - dy as i32 + 1;
+                    if nx > 0 && ny > 0 && (nx as usize) < w {
+                        let i = ny as usize * w + nx as usize;
+                        if self.tiles[i] == AIR {
+                            self.tiles[i] = LEAVES;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish_spawn(&mut self) {
+        let w = self.w;
+        // procura um lugar de floresta perto do centro para nascer
+        let mut best = w / 2;
+        for dx in 0..w / 3 {
+            for cand in [w / 2 + dx, w / 2 - dx] {
+                if cand > 8 && cand < w - 8 && self.biome_at[cand] == Biome::Forest {
+                    best = cand;
+                    break;
+                }
+            }
+            if self.biome_at[best] == Biome::Forest {
+                break;
+            }
+        }
+        let sy = self.surface_at[best];
+        // limpa árvores/obstáculos ao redor do spawn e nivela o chão
+        for x in best.saturating_sub(5)..=(best + 5).min(w - 1) {
+            let s = self.surface_at[x];
+            for y in s.saturating_sub(12)..s {
+                self.tiles[y * w + x] = AIR;
+            }
+            for y in s..(s + 3).min(self.h) {
+                if x >= best - 2 && x <= best + 2 {
+                    self.tiles[y * w + x] = if y == s { GRASS } else { DIRT };
+                }
+            }
+        }
+        self.spawn_tile = (best, sy);
+        self.spawn_x = best as f32 * TILE + TILE * 0.5;
+        self.spawn_y = sy as f32 * TILE;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Iluminação
+    // ─────────────────────────────────────────────────────────────────────────
+
+    pub fn recompute_light(&mut self) {
+        let (w, h) = (self.w, self.h);
+        let n = w * h;
+        self.sky.clear();
+        self.sky.resize(n, 0);
+        self.blk.clear();
+        self.blk.resize(n, 0);
+        let solid: Vec<bool> = self.tiles.iter().map(|&t| tile_def(t).solid).collect();
+
+        // luz do céu: colunas abertas até o primeiro bloco sólido
+        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); 16];
+        for x in 0..w {
+            for y in 0..h {
+                let i = y * w + x;
+                if solid[i] {
+                    break;
+                }
+                self.sky[i] = 15;
+                buckets[15].push(i);
+            }
+        }
+        spread_light(w, h, &solid, &mut self.sky, &mut buckets);
+
+        // luz de blocos (tochas, lava, fornalha, cristais, pedra do inferno)
+        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); 16];
+        for i in 0..n {
+            let l = tile_def(self.tiles[i]).light;
+            if l > 0 {
+                self.blk[i] = l.max(self.blk[i]);
+                buckets[l as usize].push(i);
+            }
+        }
+        spread_light(w, h, &solid, &mut self.blk, &mut buckets);
+        self.light_dirty = false;
+    }
+
+    /// Luz final (0..=15 em ponto flutuante) na posição do tile, considerando
+    /// o fator de luz do dia.
+    #[inline]
+    pub fn light_at(&self, x: i32, y: i32, daylight: f32) -> f32 {
+        if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
+            return 15.0;
+        }
+        let i = y as usize * self.w + x as usize;
+        let s = self.sky[i] as f32 * daylight;
+        let mut b = self.blk[i] as f32;
+        if y as usize >= HELL_Y {
+            b = b.max(4.0);
+        }
+        s.max(b)
+    }
+
+    pub fn ensure_light(&mut self) {
+        if self.light_dirty {
+            self.recompute_light();
+        }
+    }
+
+    /// Fator de luminosidade do céu (0..1) e se é noite.
+    pub fn daylight(&self, day_len: f32, night_len: f32) -> (f32, bool) {
+        let cycle = day_len + night_len;
+        let t = self.time.rem_euclid(cycle);
+        if t < day_len {
+            // amanhecer (0..25s) e anoitecer (últimos 25s do dia)
+            let dawn = (t / 25.0).clamp(0.0, 1.0);
+            let dusk = ((day_len - t) / 25.0).clamp(0.0, 1.0);
+            let f = dawn.min(dusk);
+            (0.14 + 0.86 * smooth(f), false)
+        } else {
+            (0.14, true)
+        }
+    }
+
+    pub fn advance_time(&mut self, dt: f32, day_len: f32, night_len: f32) {
+        let cycle = day_len + night_len;
+        self.time += dt;
+        if self.time >= cycle {
+            self.time -= cycle;
+            self.day += 1;
+        }
+    }
+
+    /// Altura em tiles de um ponto do mundo → categoria de profundidade.
+    pub fn depth_label(&self, y_tile: i32, strings: &crate::data::Data) -> &'static str {
+        let x = 0usize;
+        let sy = self.surface_at.get(x).copied().unwrap_or(110) as i32;
+        if y_tile >= HELL_Y as i32 {
+            return "hell";
+        }
+        if y_tile < sy + 6 {
+            return "surface";
+        }
+        if y_tile < sy + 50 {
+            return "underground";
+        }
+        "cavern"
+    }
+}
+
+fn spread_light(w: usize, h: usize, solid: &[bool], arr: &mut [u8], buckets: &mut [Vec<usize>]) {
+    let n = w * h;
+    let mut cur = 15usize;
+    while cur >= 1 {
+        // processa o bucket atual (inclusive novos do mesmo nível não ocorrem, pois o custo mínimo é 1)
+        let items = std::mem::take(&mut buckets[cur]);
+        for i in items {
+            if arr[i] as usize != cur {
+                continue;
+            }
+            let x = i % w;
+            let y = i / w;
+            let mut push = |nx: usize, ny: usize| {
+                let ni = ny * w + nx;
+                let cost = if solid[ni] { 4usize } else { 1 };
+                if cur > cost {
+                    let nl = (cur - cost) as u8;
+                    if nl > arr[ni] {
+                        arr[ni] = nl;
+                        buckets[nl as usize].push(ni);
+                    }
+                }
+            };
+            if x > 0 {
+                push(x - 1, y);
+            }
+            if x + 1 < w {
+                push(x + 1, y);
+            }
+            if y > 0 {
+                push(x, y - 1);
+            }
+            if y + 1 < h {
+                push(x, y + 1);
+            }
+        }
+        if cur == 0 {
+            break;
+        }
+        cur -= 1;
+    }
+    let _ = n;
+}
+
+// Serialização compacta dos tiles (RLE) usada pelo save -----------------------
+
+pub fn rle_encode(tiles: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tiles.len() {
+        let t = tiles[i];
+        let mut run = 1usize;
+        while i + run < tiles.len() && tiles[i + run] == t && run < 0xFFFF_FFFF {
+            run += 1;
+        }
+        out.push(t);
+        out.extend_from_slice(&(run as u32).to_le_bytes());
+        i += run;
+    }
+    out
+}
+
+pub fn rle_decode(data: &[u8], expected: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(expected);
+    let mut i = 0;
+    while i + 5 <= data.len() {
+        let t = data[i];
+        let run = u32::from_le_bytes([data[i + 1], data[i + 2], data[i + 3], data[i + 4]]) as usize;
+        if out.len() + run > expected + 1 {
+            return None;
+        }
+        out.extend(std::iter::repeat(t).take(run));
+        i += 5;
+    }
+    if out.len() != expected {
+        return None;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rle_ida_e_volta() {
+        let tiles = vec![0u8, 0, 0, 3, 3, 1, 0, 0, 0, 0, 9];
+        let enc = rle_encode(&tiles);
+        assert_eq!(rle_decode(&enc, tiles.len()).unwrap(), tiles);
+        assert!(rle_decode(&enc, tiles.len() + 1).is_none());
+    }
+
+    #[test]
+    fn geracao_deterministica_e_com_camadas() {
+        let a = World::generate(4242);
+        let b = World::generate(4242);
+        assert_eq!(a.tiles, b.tiles);
+        assert_eq!(a.chests.len(), b.chests.len());
+        assert_ne!(a.tiles, World::generate(99).tiles);
+
+        // superfície tem grama/árvores
+        let grass = a.tiles.iter().filter(|&&t| t == GRASS).count();
+        let wood = a.tiles.iter().filter(|&&t| t == WOOD).count();
+        assert!(grass > 100, "grama: {grass}");
+        assert!(wood > 100, "madeira: {wood}");
+        // minérios presentes
+        for (name, id) in [("cobre", COPPER), ("ferro", IRON), ("ouro", GOLD), ("hellstone", HELLSTONE)] {
+            let c = a.tiles.iter().filter(|&&t| t == id).count();
+            assert!(c > 20, "{name}: {c}");
+        }
+        // inferno: cinza, lava, tijolos, baús
+        assert!(a.tiles.iter().filter(|&&t| t == ASH).count() > 1000);
+        assert!(a.tiles.iter().filter(|&&t| t == LAVA).count() > 100);
+        assert!(a.tiles.iter().filter(|&&t| t == OBSIDIAN_BRICKS).count() > 100);
+        assert!(a.tiles.iter().filter(|&&t| t == CHEST).count() >= 30);
+        assert!(a.tiles.iter().filter(|&&t| t == LIFE_CRYSTAL).count() >= 26);
+        // spawn em local seguro: ar acima, sólido abaixo
+        let (sx, sy) = a.spawn_tile;
+        assert_eq!(a.get(sx, sy - 1), AIR);
+        assert!(tile_def(a.get(sx, sy)).solid);
+        // cavernas: ar no subsolo
+        let underground_air = (0..a.w)
+            .filter(|&x| {
+                let s = a.surface_at[x] + 12;
+                (s..HELL_Y).filter(|&y| a.get(x, y) == AIR).count() > 10
+            })
+            .count();
+        assert!(underground_air > a.w / 3, "colunas com cavernas: {underground_air}");
+    }
+
+    #[test]
+    fn luz_do_ceu_e_tochas() {
+        let mut w = World::generate(7);
+        w.recompute_light();
+        let (sx, sy) = w.spawn_tile;
+        // acima do spawn recebe luz do céu
+        assert!(w.sky[(sy - 3) * w.w + sx] >= 14);
+        // dentro da pedra profunda a luz do céu é 0
+        let deep = (HELL_Y - 20) * w.w + sx;
+        assert!(w.sky[deep] <= 4);
+        // colocar tocha ilumina o tile vizinho
+        let x = sx + 1;
+        let y = sy - 2;
+        w.set(x, y, TORCH);
+        w.recompute_light();
+        assert!(w.blk[y * w.w + x + 1] >= 12);
+        // areia não deixa luz do céu atravessar
+        assert!(w.sky[(sy + 30) * w.w + x] < 6);
+    }
+}
+
