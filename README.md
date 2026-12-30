@@ -65,7 +65,7 @@ Opção 1 — pelo terminal:
 curl -fsSL https://raw.githubusercontent.com/davidaonfernandes-art/mortalha/main/install.sh | bash
 ```
 
-O binário vai para `~/.local/bin/mortalha-launcher` (veja abaixo como colocar essa pasta no `PATH`).
+O binário vai para `~/.local/bin/mortalha-launcher` (veja abaixo como colocar essa pasta no `PATH`) e o instalador cria sozinho o atalho **Mortalha Launcher** no menu de aplicativos e na área de trabalho.
 
 Opção 2 — manual: baixe o arquivo `mortalha-launcher-linux-x64` na página de releases, torne-o executável e rode:
 
