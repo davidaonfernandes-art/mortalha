@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.1.1** e o jogo **Mortalha 0.2.0** estão publicados. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.1.1** e o jogo **Mortalha 0.2.1** estão publicados. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.2.0
+## O jogo — Mortalha 0.2.1
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 

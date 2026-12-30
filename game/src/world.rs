@@ -436,60 +436,65 @@ impl World {
                 self.tiles[y * w + x] = STONE;
             }
         }
-        // pequenos lagos de superfície em pontos baixos do terreno
-        for _ in 0..5 {
-            let cx = rng.range(40, (w - 40) as i32) as usize;
-            self.fill_pool(cx, 0, WATER, 3);
-        }
+        // pequenos lagos de superfície em bacias naturais do terreno
+        self.place_surface_lakes(rng);
     }
 
-    /// Enche de líquido uma depressão em torno de `cx` (até `depth` tiles acima do fundo).
-    fn fill_pool(&mut self, cx: usize, _cy: usize, liquid: u8, depth: usize) {
+    /// Enche de água bacias naturais da superfície: o espelho d'água fica
+    /// `depth` blocos acima do ponto mais fundo e é contido pelas laterais do
+    /// terreno — nunca sobra água flutuando no ar.
+    fn place_surface_lakes(&mut self, rng: &mut Rng) {
         let w = self.w;
-        let sy = self.surface_at[cx];
-        // acha o primeiro ponto de ar na superfície
-        let mut floor = sy;
-        for y in sy..self.h {
-            if self.get(cx, y) == AIR {
-                floor = y;
-                break;
+        let mut placed = 0;
+        let mut tries = 0;
+        while placed < 6 && tries < 600 {
+            tries += 1;
+            let cx = rng.range(30, (w - 30) as i32) as usize;
+            let depth = rng.range(1, 4) as usize; // 1..3 blocos de profundidade no centro
+            let Some(level) = self.surface_at[cx].checked_sub(depth) else {
+                continue;
+            };
+            if level < 4 {
+                continue;
             }
-        }
-        if floor == 0 || floor >= self.h {
-            return;
-        }
-        let level = floor.saturating_sub(depth).max(1);
-        // alaga a bacia: enquanto o terreno for mais fundo que o nível, preenche de ar com líquido
-        let mut changed = true;
-        let mut guard = 0;
-        while changed && guard < 40 {
-            changed = false;
-            guard += 1;
-            for x in 1..w - 1 {
-                for y in level..floor + 1 {
-                    if self.tiles[y * w + x] == AIR {
-                        let below = self.tiles[(y + 1) * w + x];
-                        let left = self.tiles[y * w + x - 1];
-                        let right = self.tiles[y * w + x + 1];
-                        let supported = tile_def(below).solid
-                            || below == liquid
-                            || left == liquid
-                            || right == liquid;
-                        if supported && y <= floor {
-                            // só dentro da bacia: precisa de parede sólida por perto ou nível igual
-                            if y == floor || left == liquid || right == liquid || below == liquid {
-                                let edge = tile_def(self.tiles[y * w + x - 1]).solid
-                                    || tile_def(self.tiles[y * w + x + 1]).solid
-                                    || y > level;
-                                if edge {
-                                    self.tiles[y * w + x] = liquid;
-                                    changed = true;
-                                }
-                            }
-                        }
+            // a bacia se estende enquanto o chão estiver abaixo do nível da água
+            let mut left = cx;
+            while left > cx.saturating_sub(18) && self.surface_at[left - 1] > level {
+                left -= 1;
+            }
+            let mut right = cx;
+            while right < (cx + 18).min(w - 1) && self.surface_at[right + 1] > level {
+                right += 1;
+            }
+            // precisa de paredes dos dois lados (terreno no nível da água ou acima)
+            let closed_left = left > 0 && self.surface_at[left - 1] <= level;
+            let closed_right = right < w - 1 && self.surface_at[right + 1] <= level;
+            if !closed_left || !closed_right {
+                continue;
+            }
+            let width = right - left + 1;
+            if !(3..=14).contains(&width) {
+                continue;
+            }
+            // não coloca lago onde já existe líquido ou construção
+            let mut ok = true;
+            'check: for x in left..=right {
+                for y in level..self.surface_at[x] {
+                    if self.tiles[y * w + x] != AIR {
+                        ok = false;
+                        break 'check;
                     }
                 }
             }
+            if !ok {
+                continue;
+            }
+            for x in left..=right {
+                for y in level..self.surface_at[x] {
+                    self.tiles[y * w + x] = WATER;
+                }
+            }
+            placed += 1;
         }
     }
 
@@ -1176,6 +1181,19 @@ mod tests {
         assert!(a.tiles.iter().filter(|&&t| t == OBSIDIAN_BRICKS).count() > 100);
         assert!(a.tiles.iter().filter(|&&t| t == CHEST).count() >= 30);
         assert!(a.tiles.iter().filter(|&&t| t == LIFE_CRYSTAL).count() >= 26);
+        // nenhuma água flutuando no céu: lago raso fica no máximo 4 blocos
+        // acima do chão da própria coluna (antes havia lençóis a 40+ blocos)
+        let mut floating = 0usize;
+        for x in 0..a.w {
+            let sy = a.surface_at[x];
+            for y in 0..sy {
+                if a.tiles[y * a.w + x] == WATER {
+                    assert!(sy - y <= 4, "água flutuando em ({x},{y}): {} blocos acima do chão", sy - y);
+                    floating += 1;
+                }
+            }
+        }
+        let _ = floating;
         // spawn em local seguro: ar acima, sólido abaixo
         let (sx, sy) = a.spawn_tile;
         assert_eq!(a.get(sx, sy - 1), AIR);
@@ -1210,4 +1228,5 @@ mod tests {
         assert!(w.sky[(sy + 30) * w.w + x] < 6);
     }
 }
+
 

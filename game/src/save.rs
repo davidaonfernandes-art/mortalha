@@ -3,7 +3,7 @@
 
 use crate::game::{Game, Npc, Player, Stats};
 use crate::inventory::{Inventory, Stack};
-use crate::world::{rle_decode, rle_encode, Chest, TILE};
+use crate::world::{rle_decode, rle_encode, Chest, AIR, TILE, WATER};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -176,6 +176,27 @@ pub fn load_game(dir: &Path) -> Result<Option<Game>, String> {
     let mut g = Game::new(data.seed);
     let expected = g.world.w * g.world.h;
     let tiles = rle_decode(&data.tiles_rle, expected).ok_or_else(|| "mapa do save inválido".to_string())?;
+    // Limpeza de saves da 0.2.0: remove água que ficou flutuando no ar (bug da
+    // geração de lagos, corrigido na 0.2.1). Água apoiada no chão (lago raso ou
+    // poça de caverna) é mantida; qualquer água com ar embaixo é descartada.
+    let mut tiles = tiles;
+    let w = g.world.w;
+    let h = g.world.h;
+    for x in 0..w {
+        let sy = g.world.surface_at.get(x).copied().unwrap_or(0);
+        // de baixo para cima: água acima do chão sem apoio embaixo é descartada
+        // em cascata (a linha de cima perde o apoio quando a de baixo some)
+        for y in (0..(sy.min(h).saturating_sub(1))).rev() {
+            if tiles[y * w + x] != WATER {
+                continue;
+            }
+            let below = tiles[(y + 1) * w + x];
+            let supported = crate::world::tile_def(below).solid || crate::world::tile_def(below).liquid != 0;
+            if !supported {
+                tiles[y * w + x] = AIR;
+            }
+        }
+    }
     g.world.tiles = tiles;
     g.world.time = data.time;
     g.world.day = data.day.max(1);
