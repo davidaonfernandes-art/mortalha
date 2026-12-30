@@ -294,6 +294,19 @@ impl App {
                 self.has_save = false;
                 self.save_summary = None;
             }
+            Err(e) if e.starts_with(save::OLD_SAVE_PREFIX) => {
+                // save de uma versão anterior (mundo menor): guarda um backup e
+                // deixa o jogador começar um mundo novo sem botão quebrado.
+                let bak = save::archive_old_save(&self.save_dir);
+                self.has_save = false;
+                self.save_summary = None;
+                if let Some(b) = bak {
+                    let name = b.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    self.menu_error = Some(format!(
+                        "Seu save de uma versão anterior foi guardado como {name}; o mundo mudou nesta atualização, comece um mundo novo."
+                    ));
+                }
+            }
             Err(_) => {
                 // save corrompido: mantém o botão Continuar para que o erro apareça ao carregar
                 self.has_save = true;

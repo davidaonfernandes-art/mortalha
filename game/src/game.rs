@@ -811,10 +811,35 @@ impl Game {
             self.give_or_drop(def.drop, 1, cx, cy, false);
         }
 
-        // folhas ligadas a uma árvore: nada extra
         self.world.set(tx as usize, ty as usize, AIR);
         let col = crate::sprites::tile_particle_color(tile);
         self.burst(cx, cy, 6, col, 70.0);
+
+        // tronco de árvore: derruba a árvore inteira (troncos acima + copa de folhas)
+        if tile == TRUNK {
+            let mut top = ty;
+            let mut yy = ty - 1;
+            while yy >= 1 && self.world.tile_i(tx, yy) == TRUNK {
+                self.world.set(tx as usize, yy as usize, AIR);
+                let (px, py) = ((tx as f32 + 0.5) * TILE, (yy as f32 + 0.5) * TILE);
+                self.give_or_drop("wood", 1, px, py, false);
+                self.burst(px, py, 3, crate::sprites::tile_particle_color(TRUNK), 50.0);
+                top = yy;
+                yy -= 1;
+            }
+            let r = 6i32;
+            for ly in (top - r).max(1)..=(top + 2).min(self.world.h as i32 - 2) {
+                for lx in (tx - r).max(1)..=(tx + r).min(self.world.w as i32 - 2) {
+                    if self.world.tile_i(lx, ly) == LEAVES {
+                        self.world.set(lx as usize, ly as usize, AIR);
+                        if self.rng.chance(0.22) {
+                            let (px, py) = ((lx as f32 + 0.5) * TILE, (ly as f32 + 0.5) * TILE);
+                            self.burst(px, py, 1, crate::sprites::tile_particle_color(LEAVES), 35.0);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn give_or_drop(&mut self, item: &str, count: u32, x: f32, y: f32, _from_chest: bool) {
@@ -1051,7 +1076,8 @@ impl Game {
         let pty = (pcy / TILE).floor() as i32;
         for _ in 0..10 {
             let side = if self.rng.chance(0.5) { 1 } else { -1 };
-            let dist = self.rng.range(13, 22);
+            // longe o bastante para nascer fora da tela (a tela mostra ~51 blocos de largura)
+            let dist = self.rng.range(28, 40);
             let tx = ptx + side * dist;
             let ty = pty + self.rng.range(-6, 7);
             if tx < 4 || ty < 4 || tx as usize >= self.world.w - 4 || ty as usize >= self.world.h - 4 {
@@ -1569,9 +1595,15 @@ mod tests {
         let start_x = g.player.x;
         let mut c = Controls::default();
         c.right = true;
-        // deixa cair no chão
+        // anda para a direita e deixa assentar no chão
         for _ in 0..30 {
             g.update(1.0 / 60.0, &c);
+        }
+        for _ in 0..90 {
+            if g.player.on_ground {
+                break;
+            }
+            g.update(1.0 / 60.0, &Controls::default());
         }
         assert!(g.player.on_ground);
         assert!(g.player.x > start_x + 20.0, "x: {} -> {}", start_x, g.player.x);
@@ -1584,6 +1616,65 @@ mod tests {
             g.update(1.0 / 60.0, &c2);
         }
         assert!(g.player.y < y0 - 10.0, "pulou: {} -> {}", y0, g.player.y);
+    }
+
+    #[test]
+    fn arvore_nao_bloqueia_e_derruba_inteira() {
+        let mut g = new_game(4242);
+        for _ in 0..60 {
+            g.update(1.0 / 60.0, &Controls::default());
+        }
+        // acha a base de uma árvore (tronco com chão embaixo e ar em cima do tronco)
+        let w = g.world.w;
+        let mut found = None;
+        'outer: for x in 6..(w as i32 - 6) {
+            for y in 20..200 {
+                if g.world.tile_i(x, y) == TRUNK && g.world.tile_i(x, y + 1) != TRUNK {
+                    found = Some((x, y));
+                    break 'outer;
+                }
+            }
+        }
+        let (tx, ty) = found.expect("deve existir uma árvore no mundo");
+        let mut trunks = 0;
+        let mut yy = ty;
+        while g.world.tile_i(tx, yy) == TRUNK {
+            trunks += 1;
+            yy -= 1;
+        }
+        assert!(trunks >= 9, "árvore alta o bastante: {trunks} troncos");
+        // tronco não é sólido: a colisão não acusa bloco no espaço do tronco
+        assert!(!collides(&g.world, tx as f32 * TILE + 1.0, (ty - 1) as f32 * TILE, 8.0, 8.0));
+        // dá para atravessar o tronco andando
+        if let Some(by) = crate::game::ground_top_y(&g.world, tx - 2, ty as i32) {
+            g.player.x = (tx - 2) as f32 * TILE + TILE * 0.5 - PW * 0.5;
+            g.player.y = by;
+            g.player.vx = 0.0;
+            g.player.vy = 0.0;
+            g.player.on_ground = true;
+            g.enemies.clear();
+            let mut c = Controls::default();
+            c.right = true;
+            for _ in 0..50 {
+                g.update(1.0 / 60.0, &c);
+            }
+            assert!(g.player.cx() > (tx as f32 + 1.5) * TILE, "atravessou o tronco: x={} tronco={}", g.player.cx() / TILE, tx);
+        }
+        // derrubar o tronco de baixo parte a árvore inteira e rende madeira
+        let wood_before = g.inv.count("wood") + g.drops.iter().filter(|d| d.item == "wood").map(|d| d.count).sum::<u32>();
+        g.break_tile(tx, ty);
+        for k in 0..trunks {
+            assert_eq!(g.world.tile_i(tx, ty - k), AIR, "tronco restante em {}", ty - k);
+        }
+        let wood_after = g.inv.count("wood") + g.drops.iter().filter(|d| d.item == "wood").map(|d| d.count).sum::<u32>();
+        assert_eq!(wood_after, wood_before + trunks as u32);
+        // a copa some junto
+        let top = ty - trunks as i32 + 1;
+        let leaves_near = (top - 5..=top + 1)
+            .flat_map(|ly| (tx - 5..=tx + 5).map(move |lx| (lx, ly)))
+            .filter(|&(lx, ly)| g.world.tile_i(lx, ly) == LEAVES)
+            .count();
+        assert!(leaves_near <= 2, "folhas restantes perto do topo: {leaves_near}");
     }
 
     #[test]

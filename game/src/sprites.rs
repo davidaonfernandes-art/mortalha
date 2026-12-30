@@ -265,6 +265,38 @@ pub fn tile_sprite(tile: u8, v: u32) -> Sprite {
                 s.set(15, y, op(0x5a3c20));
             }
         }
+        TRUNK => {
+            // tronco fino (10 px de largura, com laterais transparentes) e casca
+            // em sulcos verticais — dá para passar na frente, como no Terraria.
+            for y in 0..16 {
+                for x in 3..13 {
+                    let groove = (x + (v as i32) * 2 + (y / 5)) % 4;
+                    let col = match groove {
+                        0 => op(0x5c3c20),
+                        1 => op(0x7a5230),
+                        2 => op(0x8b6239),
+                        _ => op(0x4d3119),
+                    };
+                    s.set(x, y, col);
+                }
+                s.set(3, y, op(0x3f2814));
+                s.set(12, y, op(0x3f2814));
+            }
+            // nós e lascas na casca
+            for _ in 0..3 {
+                let kx = 5 + rng.range(0, 6) as i32;
+                let ky = rng.range(1, 13) as i32;
+                s.set(kx, ky, op(0x3f2814));
+                s.set(kx + 1, ky, op(0x9a7044));
+            }
+            // raízes na base (variação 0) para assentar no chão
+            if v == 0 {
+                for x in [2, 13] {
+                    s.set(x, 14, op(0x5c3c20));
+                    s.set(x, 15, op(0x4d3119));
+                }
+            }
+        }
         LEAVES => {
             for y in 0..16 {
                 for x in 0..16 {
@@ -1230,6 +1262,7 @@ pub fn tile_particle_color(tile: u8) -> [f32; 3] {
         SANDSTONE => 0xb8935c,
         SNOW => 0xe6eef7,
         WOOD => 0x79522f,
+        TRUNK => 0x6b4a2a,
         LEAVES => 0x3f7d3a,
         COPPER => 0xc9733a,
         IRON => 0xd9c4ae,
@@ -1255,7 +1288,7 @@ pub fn tile_particle_color(tile: u8) -> [f32; 3] {
 /// Lista completa de sprites que compõem o atlas.
 pub fn sprite_list() -> Vec<(String, Sprite)> {
     let mut list: Vec<(String, Sprite)> = Vec::new();
-    for t in 0..27u8 {
+    for t in 0..NB_TILES {
         for v in 0..3u32 {
             list.push((format!("tile:{t}:{v}"), tile_sprite(t, v)));
         }
@@ -1416,7 +1449,7 @@ mod tests {
     fn sprites_esperados_existem_e_tem_tamanho_valido() {
         let list = sprite_list();
         let map: HashMap<&str, &Sprite> = list.iter().map(|(n, s)| (n.as_str(), s)).collect();
-        for t in 0..27u8 {
+        for t in 0..NB_TILES {
             for v in 0..3u32 {
                 let n = format!("tile:{t}:{v}");
                 let s = map.get(n.as_str()).unwrap_or_else(|| panic!("faltou {n}"));

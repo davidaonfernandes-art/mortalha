@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.1.1** e o jogo **Mortalha 0.1.1** estão publicados. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.1.1** e o jogo **Mortalha 0.2.0** estão publicados. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,13 +12,15 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.1.1
+## O jogo — Mortalha 0.2.0
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
-Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel art, com mundo gerado por semente. Nesta primeira versão pública você já pode:
+Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel art, com mundo gerado por semente. Você já pode:
 
-- **Explorar** um mundo com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios).
+- **Explorar** um mundo de 1000 x 480 blocos com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios).
+- **Blocos pequenos, no estilo Terraria**: o personagem tem cerca de 1,2 x 2,6 blocos de altura, então a tela mostra uns 51 x 32 blocos e as construções, cavernas e árvores ficam na proporção do Terraria.
+- **Árvores de verdade**: o tronco **não é sólido** — dá para passar na frente das árvores sem quebrar nada. Cavar a base do tronco derruba a árvore inteira (todos os troncos viram madeira e a copa de folhas some). O bloco de madeira colocado pelo jogador continua sólido, como no Terraria.
 - **Mineração e construção** bloco a bloco, com tochas que iluminam cavernas e um sistema de luz por tiles (céu, tochas e lava).
 - **Inventário e criação**: 44 itens, 21 receitas e estações (bancada de trabalho, fornalha e bigorna) — picaretas, espadas, armaduras, poções, tochas, blocos e mais.
 - **NPCs** com moradia e diálogo: o **Guia** aparece desde o início; o **Mercador** e o **Ferreiro** se mudam para a vila quando certas condições são atingidas.
@@ -47,7 +49,7 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 | Salvar rapidamente | `F5` |
 | Pausar / fechar janela | `Esc` |
 
-O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido).
+O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido). Saves da 0.1.x (mundo menor) não são compatíveis com a 0.2.0: na primeira vez que o jogo abre, o save antigo é guardado como `world-antigo.json.gz` e é só começar um mundo novo.
 
 ```bash
 mortalha                    # abre o jogo pela interface do launcher
@@ -148,7 +150,7 @@ game/                     Mortalha (Rust + Lua)
   lua/data.lua            configuração, 44 itens, 21 receitas, 4 NPCs e textos
   src/main.rs             linha de comando, loop do app, captura automática
   src/game.rs             simulação: jogador, física, NPCs, inimigos, criação
-  src/world.rs            geração do mundo (biomas, cavernas, minérios, Inferno) e luz
+  src/world.rs            geração do mundo (biomas, cavernas, minérios, árvores, Inferno) e luz
   src/inventory.rs        inventário, pilhas e receitas
   src/data.rs             carrega o data.lua via mlua
   src/sprites.rs          arte pixel art procedural (tiles, personagens, itens) e atlas
@@ -214,6 +216,7 @@ O comando `game` compila o launcher, empacota `<pasta-do-jogo>` (que precisa con
 Já nesta versão (0.1.0):
 
 - [x] Geração de mundo por semente: superfície, floresta, deserto, neve, cavernas, minérios e **Inferno**
+- [x] Blocos pequenos e árvores não sólidas no estilo Terraria (0.2.0)
 - [x] Mineração e construção bloco a bloco, tochas e iluminação
 - [x] **Inventário** e baús, **criação** de itens (bancada, fornalha, bigorna)
 - [x] **NPCs** com moradia e diálogo

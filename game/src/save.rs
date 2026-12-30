@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-const SAVE_VERSION: u32 = 1;
+const SAVE_VERSION: u32 = 2;
+/// Mensagem de erro usada para identificar saves de formato antigo.
+pub const OLD_SAVE_PREFIX: &str = "save de versão anterior";
 
 #[derive(Serialize, Deserialize)]
 pub struct PlayerSave {
@@ -134,6 +136,24 @@ pub fn save_game(dir: &Path, g: &Game) -> Result<(), String> {
     Ok(())
 }
 
+/// Guarda um save de formato antigo com outro nome (para não virar um botão
+/// "Continuar" quebrado) e devolve o caminho do backup, se houver.
+pub fn archive_old_save(dir: &Path) -> Option<PathBuf> {
+    let path = save_file(dir);
+    let raw = std::fs::read(&path).ok()?;
+    let mut dec = GzDecoder::new(&raw[..]);
+    let mut json = Vec::new();
+    dec.read_to_end(&mut json).ok()?;
+    let data: SaveData = serde_json::from_slice(&json).ok()?;
+    if data.version >= SAVE_VERSION {
+        return None;
+    }
+    let bak = dir.join("world-antigo.json.gz");
+    let _ = std::fs::copy(&path, &bak);
+    let _ = std::fs::remove_file(&path);
+    Some(bak)
+}
+
 pub fn load_game(dir: &Path) -> Result<Option<Game>, String> {
     let path = save_file(dir);
     if !path.is_file() {
@@ -144,6 +164,12 @@ pub fn load_game(dir: &Path) -> Result<Option<Game>, String> {
     let mut json = Vec::new();
     dec.read_to_end(&mut json).map_err(|e| format!("save corrompido: {e}"))?;
     let data: SaveData = serde_json::from_slice(&json).map_err(|e| format!("save inválido: {e}"))?;
+    if data.version < SAVE_VERSION {
+        return Err(format!(
+            "{OLD_SAVE_PREFIX} (formato {}); nesta versão o mundo mudou de tamanho",
+            data.version
+        ));
+    }
     if data.version != SAVE_VERSION {
         return Err(format!("versão de save não suportada: {}", data.version));
     }
@@ -253,6 +279,28 @@ pub fn player_from_save(p: PlayerSave) -> Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_de_formato_antigo_e_arquivado() {
+        let dir = tempfile::tempdir().unwrap();
+        // grava um save "v1" fake (só o suficiente para detectar a versão)
+        let raw = br#"{"version":1,"seed":7,"tiles_rle":[],"time":0.0,"day":1,"player":{"x":0.0,"y":0.0,"hp":100.0,"max_hp":100,"facing":1},"inv":{"slots":[]},"selected":0,"stats":{"life_crystals":0,"enemies_killed":0,"chests_looted":0,"deaths":0},"npcs":[],"chests":[]}"#;
+        {
+            let f = std::fs::File::create(save_file(dir.path())).unwrap();
+            let mut enc = GzEncoder::new(f, Compression::default());
+            enc.write_all(raw).unwrap();
+            enc.finish().unwrap();
+        }
+        let err = match load_game(dir.path()) {
+            Err(e) => e,
+            Ok(_) => panic!("save antigo deveria ser recusado"),
+        };
+        assert!(err.starts_with(OLD_SAVE_PREFIX), "erro: {err}");
+        let bak = archive_old_save(dir.path()).expect("deve arquivar o save antigo");
+        assert!(bak.is_file());
+        assert!(!save_file(dir.path()).exists());
+        assert!(load_game(dir.path()).unwrap().is_none());
+    }
 
     #[test]
     fn salvar_e_carregar_mantem_estado() {

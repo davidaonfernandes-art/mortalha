@@ -4,8 +4,10 @@
 use crate::inventory::Stack;
 use std::collections::HashMap;
 
-pub const TILE: f32 = 16.0;
-pub const HELL_Y: usize = 310;
+/// Lado de um bloco em pixels de mundo. Com TILE = 10 o personagem (12 x 26 px)
+/// ocupa ~1,2 x 2,6 blocos, proporção parecida com a do Terraria.
+pub const TILE: f32 = 10.0;
+pub const HELL_Y: usize = 405;
 
 // Ids de tiles ----------------------------------------------------------------
 pub const AIR: u8 = 0;
@@ -35,6 +37,9 @@ pub const LAVA: u8 = 23;
 pub const OBSIDIAN_BRICKS: u8 = 24;
 pub const MUSHROOM: u8 = 25;
 pub const HERB: u8 = 26;
+/// Tronco de árvore: NÃO é sólido (dá para passar na frente, como no Terraria).
+pub const TRUNK: u8 = 27;
+pub const NB_TILES: u8 = 28;
 
 pub struct TileDef {
     pub name: &'static str,
@@ -63,7 +68,7 @@ const fn t(name: &'static str, solid: bool, hardness: f32, drop: &'static str) -
     }
 }
 
-static DEFS: [TileDef; 27] = [
+static DEFS: [TileDef; 28] = [
     /* 0 AIR */ t("air", false, 0.0, ""),
     /* 1 DIRT */ t("dirt", true, 0.25, "dirt"),
     /* 2 GRASS */ t("grass", true, 0.30, "dirt"),
@@ -154,6 +159,16 @@ static DEFS: [TileDef; 27] = [
     /* 24 OBSIDIAN_BRICKS */ t("obsidian_bricks", true, 0.90, "obsidian_bricks"),
     /* 25 MUSHROOM */ t("mushroom", false, 0.05, "mushroom"),
     /* 26 HERB */ t("herb", false, 0.05, "herb"),
+    /* 27 TRUNK */ TileDef {
+        name: "trunk",
+        solid: false,
+        hardness: 0.55,
+        min_power: 0.0,
+        drop: "wood",
+        light: 0,
+        liquid: 0,
+        mineable: true,
+    },
 ];
 
 pub fn tile_def(id: u8) -> &'static TileDef {
@@ -269,8 +284,8 @@ pub struct World {
 
 impl World {
     pub fn generate(seed: u64) -> Self {
-        let w = 700usize;
-        let h = 360usize;
+        let w = 1000usize;
+        let h = 480usize;
         let mut rng = Rng::new(seed);
         let tiles = vec![AIR; w * h];
         let mut world = World {
@@ -422,7 +437,7 @@ impl World {
             }
         }
         // pequenos lagos de superfície em pontos baixos do terreno
-        for _ in 0..3 {
+        for _ in 0..5 {
             let cx = rng.range(40, (w - 40) as i32) as usize;
             self.fill_pool(cx, 0, WATER, 3);
         }
@@ -503,7 +518,7 @@ impl World {
             }
         }
         // túneis artificiais: "vermes" que cavam caminhos sinuosos
-        for _ in 0..70 {
+        for _ in 0..120 {
             let mut x = rng.range(10, (w - 10) as i32) as f32;
             let sy = self.surface_at[x as usize] as f32;
             let mut y = sy + rng.range(12, 60) as f32;
@@ -571,7 +586,7 @@ impl World {
             }
         }
         // ruínas de tijolos de obsidiana (torres ocas com baú e cristal)
-        for _ in 0..5 {
+        for _ in 0..8 {
             let cx = rng.range(40, (w - 40) as i32) as usize;
             let base = floor_at[cx];
             if base > h - 4 {
@@ -634,7 +649,7 @@ impl World {
         let w = self.w;
         let rock = [STONE, DIRT, SANDSTONE, SNOW, SAND];
         // cobre
-        for _ in 0..300 {
+        for _ in 0..560 {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
             let lo = (sy + 4).min(HELL_Y - 6) as i32;
@@ -646,7 +661,7 @@ impl World {
             self.blob(x as i32, y as i32, rng.range(3, 8), COPPER, &rock, rng);
         }
         // ferro
-        for _ in 0..240 {
+        for _ in 0..450 {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
             let lo = (sy + 22).min(HELL_Y - 6) as i32;
@@ -658,7 +673,7 @@ impl World {
             self.blob(x as i32, y as i32, rng.range(3, 7), IRON, &rock, rng);
         }
         // ouro
-        for _ in 0..150 {
+        for _ in 0..280 {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
             let lo = (sy + 62).min(HELL_Y - 6) as i32;
@@ -671,7 +686,7 @@ impl World {
         }
         // pedra do inferno
         let ash = [ASH];
-        for _ in 0..90 {
+        for _ in 0..170 {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let y = rng.range((HELL_Y + 8) as i32, (self.h - 3) as i32);
             self.blob(x as i32, y, rng.range(3, 7), HELLSTONE, &ash, rng);
@@ -698,7 +713,7 @@ impl World {
         let w = self.w;
         let mut placed = 0;
         let mut tries = 0;
-        while placed < 26 && tries < 6000 {
+        while placed < 45 && tries < 10000 {
             tries += 1;
             let x = rng.range(8, (w - 8) as i32) as usize;
             let sy = self.surface_at[x];
@@ -759,7 +774,7 @@ impl World {
         // cogumelos em cavernas
         let mut count = 0;
         let mut tries = 0;
-        while count < 180 && tries < 8000 {
+        while count < 320 && tries < 14000 {
             tries += 1;
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
@@ -785,7 +800,7 @@ impl World {
         // cristais de vida em cavernas
         let mut placed = 0;
         let mut tries = 0;
-        while placed < 26 && tries < 12000 {
+        while placed < 44 && tries < 20000 {
             tries += 1;
             let x = rng.range(6, (w - 6) as i32) as usize;
             let sy = self.surface_at[x];
@@ -806,7 +821,7 @@ impl World {
         // baús espalhados pelo subsolo
         let mut placed = 0;
         tries = 0;
-        while placed < 34 && tries < 14000 {
+        while placed < 56 && tries < 22000 {
             tries += 1;
             let x = rng.range(6, (w - 6) as i32) as usize;
             let sy = self.surface_at[x];
@@ -869,21 +884,22 @@ impl World {
             if sy < 12 || self.tiles[sy * w + x] != GRASS {
                 continue;
             }
-            if (x as i32) - last < 4 {
+            if (x as i32) - last < 6 {
                 continue;
             }
-            if !(rng.chance(0.30) && self.tiles[(sy - 1) * w + x] == AIR) {
+            if !(rng.chance(0.28) && self.tiles[(sy - 1) * w + x] == AIR) {
                 continue;
             }
             last = x as i32;
-            let height = rng.range(4, 8) as usize;
+            // árvores altas e finas, com tronco por onde se passa (TRUNK não é sólido)
+            let height = rng.range(9, 16) as usize;
             for i in 1..=height {
                 if sy > i && self.tiles[(sy - i) * w + x] == AIR {
-                    self.tiles[(sy - i) * w + x] = WOOD;
+                    self.tiles[(sy - i) * w + x] = TRUNK;
                 }
             }
             let top = sy - height;
-            let r = 2 + rng.range(0, 2) as usize;
+            let r = 3 + rng.range(0, 2) as usize;
             for dy in 0..=r {
                 for dx in -(r as i32)..=(r as i32) {
                     if dx * dx + (dy as i32) * (dy as i32) > (r * r + 1) as i32 {
@@ -919,13 +935,13 @@ impl World {
         }
         let sy = self.surface_at[best];
         // limpa árvores/obstáculos ao redor do spawn e nivela o chão
-        for x in best.saturating_sub(5)..=(best + 5).min(w - 1) {
+        for x in best.saturating_sub(9)..=(best + 9).min(w - 1) {
             let s = self.surface_at[x];
-            for y in s.saturating_sub(12)..s {
+            for y in s.saturating_sub(22)..s {
                 self.tiles[y * w + x] = AIR;
             }
             for y in s..(s + 3).min(self.h) {
-                if x >= best - 2 && x <= best + 2 {
+                if x >= best - 3 && x <= best + 3 {
                     self.tiles[y * w + x] = if y == s { GRASS } else { DIRT };
                 }
             }
@@ -1140,9 +1156,15 @@ mod tests {
 
         // superfície tem grama/árvores
         let grass = a.tiles.iter().filter(|&&t| t == GRASS).count();
-        let wood = a.tiles.iter().filter(|&&t| t == WOOD).count();
+        let wood = a.tiles.iter().filter(|&&t| t == TRUNK).count();
+        let leaves = a.tiles.iter().filter(|&&t| t == LEAVES).count();
         assert!(grass > 100, "grama: {grass}");
-        assert!(wood > 100, "madeira: {wood}");
+        assert!(wood > 100, "troncos: {wood}");
+        assert!(leaves > 50, "folhas: {leaves}");
+        // troncos de árvore não são sólidos (dá para passar na frente)
+        assert!(!tile_def(TRUNK).solid);
+        // o bloco de madeira colocado pelo jogador continua sólido
+        assert!(tile_def(WOOD).solid);
         // minérios presentes
         for (name, id) in [("cobre", COPPER), ("ferro", IRON), ("ouro", GOLD), ("hellstone", HELLSTONE)] {
             let c = a.tiles.iter().filter(|&&t| t == id).count();
