@@ -35,7 +35,10 @@ pub struct UiState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     None,
-    Continue,
+    Play(usize),
+    AskDelete(usize),
+    CancelDelete,
+    Delete(usize),
     NewWorld,
     Quit,
 }
@@ -123,8 +126,9 @@ pub fn styled_button(ui: &mut Ui, text: &str, primary: bool, size: eframe::egui:
 
 pub fn draw_menu(
     ctx: &egui::Context,
-    has_save: bool,
-    save_summary: Option<&str>,
+    worlds: &[crate::save::WorldInfo],
+    confirm_delete: Option<usize>,
+    name: &mut String,
     seed: &mut String,
     version: &str,
     t: f32,
@@ -245,50 +249,137 @@ pub fn draw_menu(
 
                 ui.add_space(6.0);
                 ui.label(RichText::new("Cave, construa, forje e sobreviva até o Inferno.").font(f_text(17.5)).color(MUTED));
-                ui.add_space(30.0);
+                ui.add_space(18.0);
 
-                if has_save {
-                    if styled_button(ui, "Continuar", true, vec2(360.0, 54.0), f_title_semi(21.0)).clicked() {
-                        action = MenuAction::Continue;
-                    }
-                    if let Some(sum) = save_summary {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(sum).font(f_medium(12.5)).color(FAINT));
-                    }
+                // ── Seletor de mundos ────────────────────────────────────────
+                if !worlds.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - 520.0).max(0.0) * 0.5);
+                        ui.label(RichText::new("SEUS MUNDOS").font(f_semi(13.0)).color(GOLD));
+                    });
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("menu_worlds_scroll")
+                        .max_height(196.0)
+                        .show(ui, |ui| {
+                            ui.set_width(520.0);
+                            for w in worlds {
+                                Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied(0x0f, 0x0c, 0x1a, 225))
+                                    .stroke(Stroke::new(1.0, fill_alpha(GOLD, if w.playable() { 0.30 } else { 0.14 })))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(14, 9))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(280.0);
+                                                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                                                    let title = if w.playable() {
+                                                        w.name.clone()
+                                                    } else {
+                                                        format!("{} (indisponível)", w.name)
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(title)
+                                                            .font(f_title_semi(17.0))
+                                                            .color(if w.playable() { GOLD_BRIGHT } else { MUTED }),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(w.summary())
+                                                            .font(f_medium(12.0))
+                                                            .color(if w.playable() { MUTED } else { BAD }),
+                                                    );
+                                                });
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if confirm_delete == Some(w.slot) {
+                                                    if styled_button(ui, "Confirmar", true, vec2(96.0, 34.0), f_semi(13.5)).clicked() {
+                                                        action = MenuAction::Delete(w.slot);
+                                                    }
+                                                    if styled_button(ui, "Cancelar", false, vec2(86.0, 34.0), f_semi(13.5)).clicked() {
+                                                        action = MenuAction::CancelDelete;
+                                                    }
+                                                } else {
+                                                    if styled_button(ui, "Apagar", false, vec2(78.0, 34.0), f_semi(13.5)).clicked() {
+                                                        action = MenuAction::AskDelete(w.slot);
+                                                    }
+                                                    if w.playable()
+                                                        && styled_button(ui, "Jogar", true, vec2(90.0, 34.0), f_title_semi(15.5)).clicked()
+                                                    {
+                                                        action = MenuAction::Play(w.slot);
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(7.0);
+                            }
+                        });
                     ui.add_space(12.0);
                 }
-                if styled_button(ui, "Novo mundo", !has_save, vec2(360.0, 54.0), f_title_semi(21.0)).clicked() {
-                    action = MenuAction::NewWorld;
-                }
-                ui.add_space(12.0);
-                if styled_button(ui, "Sair", false, vec2(360.0, 50.0), f_title_semi(19.0)).clicked() {
-                    action = MenuAction::Quit;
-                }
 
-                ui.add_space(22.0);
-                let resp = ui.horizontal(|ui| {
-                    let row_w = 430.0;
+                // ── Novo mundo ───────────────────────────────────────────────
+                ui.label(RichText::new("NOVO MUNDO").font(f_semi(13.0)).color(GOLD));
+                ui.add_space(7.0);
+                ui.horizontal(|ui| {
+                    let row_w = 520.0;
                     ui.add_space((ui.available_width() - row_w).max(0.0) * 0.5);
-                    ui.label(RichText::new("Semente do mundo").font(f_semi(13.0)).color(MUTED));
-                    let field = Frame::new()
+                    ui.label(RichText::new("Nome").font(f_semi(13.0)).color(MUTED));
+                    Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(0x0d, 0x0b, 0x15, 235))
                         .stroke(Stroke::new(1.0, fill_alpha(GOLD, 0.25)))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 7));
-                    field.show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(seed)
-                                .id(egui::Id::new("menu_seed_input"))
-                                .font(f_medium(14.0))
-                                .text_color(TEXT)
-                                .background_color(Color32::TRANSPARENT)
-                                .frame(false)
-                                .desired_width(210.0)
-                                .hint_text(RichText::new("deixe em branco para sortear").font(f_text(13.0)).color(FAINT)),
-                        );
-                    });
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(name)
+                                    .id(egui::Id::new("menu_name_input"))
+                                    .font(f_medium(14.0))
+                                    .text_color(TEXT)
+                                    .background_color(Color32::TRANSPARENT)
+                                    .frame(false)
+                                    .desired_width(170.0)
+                                    .hint_text(RichText::new("ex.: Mundo do amigo").font(f_text(13.0)).color(FAINT)),
+                            );
+                        });
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("Semente").font(f_semi(13.0)).color(MUTED));
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(0x0d, 0x0b, 0x15, 235))
+                        .stroke(Stroke::new(1.0, fill_alpha(GOLD, 0.25)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(seed)
+                                    .id(egui::Id::new("menu_seed_input"))
+                                    .font(f_medium(14.0))
+                                    .text_color(TEXT)
+                                    .background_color(Color32::TRANSPARENT)
+                                    .frame(false)
+                                    .desired_width(130.0)
+                                    .hint_text(RichText::new("sortear").font(f_text(13.0)).color(FAINT)),
+                            );
+                        });
                 });
-                let _ = resp;
+                ui.add_space(10.0);
+                let primary_new = worlds.is_empty();
+                if styled_button(
+                    ui,
+                    "Novo mundo",
+                    primary_new,
+                    vec2(360.0, if primary_new { 54.0 } else { 46.0 }),
+                    f_title_semi(if primary_new { 21.0 } else { 18.0 }),
+                )
+                .clicked()
+                {
+                    action = MenuAction::NewWorld;
+                }
+                ui.add_space(10.0);
+                if styled_button(ui, "Sair", false, vec2(360.0, 46.0), f_title_semi(18.0)).clicked() {
+                    action = MenuAction::Quit;
+                }
+
                 if let Some(err) = error {
                     ui.add_space(10.0);
                     ui.label(RichText::new(err).font(f_medium(13.5)).color(BAD));

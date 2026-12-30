@@ -742,6 +742,16 @@ impl World {
                 if self.tiles[cy * w + cx] != AIR || cy < level || cy > y {
                     continue;
                 }
+                // só inunda com apoio embaixo (chão sólido ou água já colocada):
+                // sem isso a BFS espalhava água para o lado sobre buracos e ela
+                // ficava flutuando no ar nas cavernas
+                let below_supported = cy + 1 < self.h && {
+                    let b = self.tiles[(cy + 1) * w + cx];
+                    tile_def(b).solid || b == WATER
+                };
+                if !below_supported {
+                    continue;
+                }
                 self.tiles[cy * w + cx] = WATER;
                 filled += 1;
                 if filled > 140 {

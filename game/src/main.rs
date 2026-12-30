@@ -210,10 +210,13 @@ struct App {
     cam: Option<Camera>,
     ui_state: UiState,
     seed_input: String,
+    name_input: String,
     menu_error: Option<String>,
     save_dir: PathBuf,
-    has_save: bool,
-    save_summary: Option<String>,
+    worlds: Vec<save::WorldInfo>,
+    confirm_delete: Option<usize>,
+    current_slot: usize,
+    world_name: String,
     time: f32,
     last: Instant,
     capture: Option<Capture>,
@@ -252,10 +255,13 @@ impl App {
             cam: None,
             ui_state: UiState::default(),
             seed_input: String::new(),
+            name_input: String::new(),
             menu_error: None,
             save_dir,
-            has_save: false,
-            save_summary: None,
+            worlds: Vec::new(),
+            confirm_delete: None,
+            current_slot: 1,
+            world_name: "Mundo 1".to_string(),
             time: 0.0,
             last: Instant::now(),
             capture: capture_dir.map(|dir| Capture {
@@ -269,51 +275,29 @@ impl App {
             }),
             capture_controls: None,
         };
-        app.refresh_save_info();
+        app.refresh_worlds();
         app
     }
 
-    fn refresh_save_info(&mut self) {
-        let path = save::save_file(&self.save_dir);
-        if !path.exists() {
-            self.has_save = false;
-            self.save_summary = None;
-            return;
-        }
-        match save::load_game(&self.save_dir) {
-            Ok(Some(g)) => {
-                self.has_save = true;
-                self.save_summary = Some(format!(
-                    "Dia {}  ·  Vida {}/{}  ·  {} abates",
-                    g.world.day,
-                    g.player.hp.ceil().max(0.0) as i32,
-                    g.player.max_hp,
-                    g.stats.enemies_killed
-                ));
-            }
-            Ok(None) => {
-                self.has_save = false;
-                self.save_summary = None;
-            }
-            Err(e) if e.starts_with(save::OLD_SAVE_PREFIX) => {
-                // save de uma versão anterior (mundo menor): guarda um backup e
-                // deixa o jogador começar um mundo novo sem botão quebrado.
-                let bak = save::archive_old_save(&self.save_dir);
-                self.has_save = false;
-                self.save_summary = None;
-                if let Some(b) = bak {
-                    let name = b.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    self.menu_error = Some(format!(
-                        "Seu save de uma versão anterior foi guardado como {name}; o mundo mudou nesta atualização, comece um mundo novo."
-                    ));
+    fn refresh_worlds(&mut self) {
+        // arquiva saves de formato antigo (mundo de tamanho antigo) para não
+        // ficarem como um mundo quebrado no seletor
+        let mut archived: Option<String> = None;
+        for w in save::list_worlds(&self.save_dir) {
+            if let Some(err) = &w.error {
+                if err.starts_with(save::OLD_SAVE_PREFIX) {
+                    if let Some(b) = save::archive_old_slot(&self.save_dir, w.slot) {
+                        archived = Some(b.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                    }
                 }
             }
-            Err(_) => {
-                // save corrompido: mantém o botão Continuar para que o erro apareça ao carregar
-                self.has_save = true;
-                self.save_summary = Some("Save encontrado (pode estar corrompido)".into());
-            }
         }
+        if let Some(name) = archived {
+            self.menu_error = Some(format!(
+                "Seu save de uma versão anterior foi guardado como {name}; o mundo mudou nesta atualização, comece um mundo novo."
+            ));
+        }
+        self.worlds = save::list_worlds(&self.save_dir);
     }
 
     fn snap_camera(&mut self, ctx: &eframe::egui::Context) {
@@ -323,34 +307,54 @@ impl App {
         }
     }
 
-    fn start_new_game(&mut self, seed: u64, ctx: &eframe::egui::Context) {
+    fn start_new_game(&mut self, seed: u64, name: &str, ctx: &eframe::egui::Context) {
+        let slot = save::next_slot(&self.save_dir);
         let g = Game::new(seed);
+        let clean = name.trim();
+        self.world_name = if clean.is_empty() { format!("Mundo {slot}") } else { clean.to_string() };
+        self.current_slot = slot;
+        if let Err(e) = save::save_game_slot(&self.save_dir, slot, &g, Some(&self.world_name)) {
+            self.menu_error = Some(format!("Não foi possível salvar o novo mundo: {e}"));
+        }
         self.game = Some(g);
         self.screen = Screen::Playing;
         self.ui_state = UiState::default();
         self.menu_error = None;
+        self.confirm_delete = None;
+        self.name_input.clear();
+        self.seed_input.clear();
         self.snap_camera(ctx);
     }
 
-    fn continue_game(&mut self, ctx: &eframe::egui::Context) -> Result<(), String> {
-        match save::load_game(&self.save_dir)? {
-            Some(g) => {
+    fn play_world(&mut self, slot: usize, ctx: &eframe::egui::Context) -> Result<(), String> {
+        match save::load_world(&self.save_dir, slot)? {
+            Some((g, name)) => {
+                self.current_slot = slot;
+                self.world_name = name
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| format!("Mundo {slot}"));
                 self.game = Some(g);
                 self.screen = Screen::Playing;
                 self.ui_state = UiState::default();
                 self.menu_error = None;
+                self.confirm_delete = None;
                 self.snap_camera(ctx);
                 Ok(())
             }
-            None => Err("nenhum save encontrado".into()),
+            None => Err(format!("Mundo {slot} não encontrado")),
+        }
+    }
+
+    fn save_current(&self) -> Result<(), String> {
+        match self.game.as_ref() {
+            Some(g) => save::save_game_slot(&self.save_dir, self.current_slot, g, Some(&self.world_name)),
+            None => Ok(()),
         }
     }
 
     fn save_now(&mut self, show_toast: bool) {
-        let res = match self.game.as_ref() {
-            Some(g) => save::save_game(&self.save_dir, g),
-            None => return,
-        };
+        let res = self.save_current();
         match res {
             Ok(()) => {
                 if show_toast {
@@ -359,7 +363,7 @@ impl App {
                         g.toast(msg);
                     }
                 }
-                self.refresh_save_info();
+                self.refresh_worlds();
             }
             Err(e) => {
                 if let Some(g) = self.game.as_mut() {
@@ -374,7 +378,8 @@ impl App {
         self.game = None;
         self.cam = None;
         self.ui_state = UiState::default();
-        self.refresh_save_info();
+        self.confirm_delete = None;
+        self.refresh_worlds();
     }
 
     fn prompt_for(g: &Game) -> Option<String> {
@@ -429,7 +434,7 @@ impl App {
         match stage {
             CapStage::StartNew => {
                 let seed = self.capture.as_ref().map(|c| c.seed).unwrap_or(2024);
-                self.start_new_game(seed, ctx);
+                self.start_new_game(seed, "", ctx);
             }
             CapStage::InventoryPrep => {
                 if let Some(g) = self.game.as_mut() {
@@ -929,6 +934,7 @@ impl App {
         let Some(g) = self.game.as_mut() else {
             return;
         };
+        g.world.ensure_light();
 
         // cursor no mundo
         let cursor_world = if self.capture.is_some() {
@@ -989,17 +995,14 @@ impl App {
                 ui::PauseAction::None => {}
                 ui::PauseAction::Resume => self.ui_state.pause_open = false,
                 ui::PauseAction::Save => {
-                    let res = match self.game.as_ref() {
-                        Some(g) => save::save_game(&self.save_dir, g),
-                        None => Ok(()),
-                    };
+                    let res = self.save_current();
                     match res {
                         Ok(()) => {
                             if let Some(g) = self.game.as_mut() {
                                 let msg = g.data.s("saved").to_string();
                                 g.toast(msg);
                             }
-                            self.refresh_save_info();
+                            self.refresh_worlds();
                         }
                         Err(e) => {
                             if let Some(g) = self.game.as_mut() {
@@ -1028,6 +1031,30 @@ fn equip(slots: &mut [Option<inventory::Stack>], slot: usize, item: &str) {
     if let Some(idx) = slots.iter().position(|s| s.as_ref().map(|s| s.item == item).unwrap_or(false)) {
         if slot < slots.len() {
             slots.swap(slot, idx);
+        }
+    }
+}
+
+/// Converte o texto da semente em número: vazio sorteia; número vira ele mesmo;
+/// qualquer outro texto vira uma semente determinística (hash FNV-1a).
+fn seed_from_input(text: &str) -> u64 {
+    let text = text.trim();
+    if text.is_empty() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x5EED);
+        return nanos ^ 0x9E37_79B9_7F4A_7C15;
+    }
+    match text.parse::<u64>() {
+        Ok(n) => n,
+        Err(_) => {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in text.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            h
         }
     }
 }
@@ -1062,47 +1089,51 @@ impl eframe::App for App {
 
         match self.screen {
             Screen::Menu => {
+                let mut name = self.name_input.clone();
                 let mut seed = self.seed_input.clone();
                 let action = ui::draw_menu(
                     ctx,
-                    self.has_save,
-                    self.save_summary.as_deref(),
+                    &self.worlds,
+                    self.confirm_delete,
+                    &mut name,
                     &mut seed,
                     VERSION,
                     self.time,
                     self.menu_error.as_deref(),
                 );
+                self.name_input = name;
                 self.seed_input = seed;
                 match action {
                     ui::MenuAction::None => {}
-                    ui::MenuAction::Continue => {
-                        if let Err(e) = self.continue_game(ctx) {
-                            self.menu_error = Some(format!("Não foi possível carregar o save: {e}"));
+                    ui::MenuAction::Play(slot) => {
+                        if let Err(e) = self.play_world(slot, ctx) {
+                            self.menu_error = Some(format!("Não foi possível carregar o mundo: {e}"));
+                            self.refresh_worlds();
+                        }
+                    }
+                    ui::MenuAction::AskDelete(slot) => {
+                        self.confirm_delete = Some(slot);
+                    }
+                    ui::MenuAction::CancelDelete => {
+                        self.confirm_delete = None;
+                    }
+                    ui::MenuAction::Delete(slot) => {
+                        self.confirm_delete = None;
+                        match save::delete_world(&self.save_dir, slot) {
+                            Ok(()) => {
+                                if self.current_slot == slot {
+                                    self.current_slot = 1;
+                                }
+                                self.menu_error = None;
+                                self.refresh_worlds();
+                            }
+                            Err(e) => self.menu_error = Some(e),
                         }
                     }
                     ui::MenuAction::NewWorld => {
-                        let text = self.seed_input.trim().to_string();
-                        let seed = if text.is_empty() {
-                            let nanos = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_nanos() as u64)
-                                .unwrap_or(0x5EED);
-                            nanos ^ 0x9E37_79B9_7F4A_7C15
-                        } else {
-                            match text.parse::<u64>() {
-                                Ok(n) => n,
-                                Err(_) => {
-                                    // texto vira semente determinística
-                                    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                                    for b in text.bytes() {
-                                        h ^= b as u64;
-                                        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-                                    }
-                                    h
-                                }
-                            }
-                        };
-                        self.start_new_game(seed, ctx);
+                        let seed = seed_from_input(&self.seed_input);
+                        let name = self.name_input.trim().to_string();
+                        self.start_new_game(seed, &name, ctx);
                     }
                     ui::MenuAction::Quit => {
                         ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
@@ -1137,5 +1168,13 @@ mod tests {
         assert!(d.error.is_none());
         assert!(d.capture_dir.is_some());
         assert!(d.save_dir.is_some());
+    }
+
+    #[test]
+    fn semente_do_menu_e_deterministica() {
+        assert_eq!(seed_from_input("123"), 123);
+        assert_eq!(seed_from_input(" 123 "), 123);
+        assert_eq!(seed_from_input("abc"), seed_from_input("abc"));
+        assert_ne!(seed_from_input("abc"), seed_from_input("abd"));
     }
 }

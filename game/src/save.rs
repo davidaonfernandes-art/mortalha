@@ -3,7 +3,7 @@
 
 use crate::game::{Game, Npc, Player, Stats};
 use crate::inventory::{Inventory, Stack};
-use crate::world::{rle_decode, rle_encode, Chest, AIR, TILE, WATER};
+use crate::world::{rle_decode, rle_encode, tile_def, Chest, AIR, LEAVES, TILE, TRUNK, WATER};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -42,6 +42,8 @@ pub struct ChestSave {
 #[derive(Serialize, Deserialize)]
 struct SaveData {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     seed: u64,
     tiles_rle: Vec<u8>,
     time: f32,
@@ -92,17 +94,169 @@ pub fn save_dir() -> PathBuf {
 }
 
 pub fn save_file(dir: &Path) -> PathBuf {
-    dir.join("world.json.gz")
+    save_file_for(dir, 1)
+}
+
+/// Arquivo de um mundo: o slot 1 é o `world.json.gz` original (compatível com
+/// versões antigas e com o launcher); slots novos usam `world-<n>.json.gz`.
+pub fn save_file_for(dir: &Path, slot: usize) -> PathBuf {
+    if slot <= 1 {
+        dir.join("world.json.gz")
+    } else {
+        dir.join(format!("world-{slot}.json.gz"))
+    }
+}
+
+pub fn slot_from_file_name(name: &str) -> Option<usize> {
+    if name == "world.json.gz" {
+        return Some(1);
+    }
+    let rest = name.strip_prefix("world-")?.strip_suffix(".json.gz")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: usize = rest.parse().ok()?;
+    if n >= 2 { Some(n) } else { None }
 }
 
 pub fn has_save(dir: &Path) -> bool {
     save_file(dir).is_file()
 }
 
+/// Resumo de um mundo salvo, usado pelo seletor de mundos do menu.
+#[derive(Clone, Debug)]
+pub struct WorldInfo {
+    pub slot: usize,
+    pub file: PathBuf,
+    pub name: String,
+    pub day: u32,
+    pub hp: f32,
+    pub max_hp: i32,
+    pub kills: u32,
+    pub seed: u64,
+    pub modified: Option<std::time::SystemTime>,
+    /// `Some` quando o arquivo existe mas não pode ser carregado (corrompido ou de versão antiga).
+    pub error: Option<String>,
+}
+
+impl WorldInfo {
+    pub fn playable(&self) -> bool {
+        self.error.is_none()
+    }
+
+    pub fn summary(&self) -> String {
+        if let Some(err) = &self.error {
+            return err.clone();
+        }
+        format!(
+            "Dia {}  ·  Vida {}/{}  ·  {} abates",
+            self.day,
+            self.hp.ceil().max(0.0) as i32,
+            self.max_hp,
+            self.kills
+        )
+    }
+}
+
+fn read_save_data(path: &Path) -> Result<SaveData, String> {
+    let raw = std::fs::read(path).map_err(|e| format!("falha ao ler save: {e}"))?;
+    let mut dec = GzDecoder::new(&raw[..]);
+    let mut json = Vec::new();
+    dec.read_to_end(&mut json).map_err(|e| format!("save corrompido: {e}"))?;
+    serde_json::from_slice(&json).map_err(|e| format!("save inválido: {e}"))
+}
+
+fn world_info(slot: usize, path: PathBuf, modified: Option<std::time::SystemTime>) -> WorldInfo {
+    let mut info = WorldInfo {
+        slot,
+        file: path.clone(),
+        name: format!("Mundo {slot}"),
+        day: 1,
+        hp: 0.0,
+        max_hp: 100,
+        kills: 0,
+        seed: 0,
+        modified,
+        error: None,
+    };
+    match read_save_data(&path) {
+        Ok(d) => {
+            if d.version < SAVE_VERSION {
+                info.error = Some(format!("{OLD_SAVE_PREFIX} (formato {})", d.version));
+            } else if d.version != SAVE_VERSION {
+                info.error = Some(format!("versão de save não suportada: {}", d.version));
+            } else {
+                if let Some(n) = d.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                    info.name = n.to_string();
+                }
+                info.day = d.day.max(1);
+                info.hp = d.player.hp;
+                info.max_hp = d.player.max_hp.max(1);
+                info.kills = d.stats.enemies_killed;
+                info.seed = d.seed;
+            }
+        }
+        Err(e) => info.error = Some(e),
+    }
+    info
+}
+
+/// Lista os mundos salvos em `dir` (mais recentes primeiro).
+pub fn list_worlds(dir: &Path) -> Vec<WorldInfo> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(slot) = slot_from_file_name(fname) else {
+            continue;
+        };
+        let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
+        out.push(world_info(slot, path, modified));
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.slot.cmp(&b.slot)));
+    out
+}
+
+/// Próximo slot livre (mínimo 2; o slot 1 é o save original).
+pub fn next_slot(dir: &Path) -> usize {
+    let mut max = 0usize;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            if let Some(n) = entry.file_name().to_str().and_then(slot_from_file_name) {
+                max = max.max(n);
+            }
+        }
+    }
+    if max == 0 { 1 } else { max + 1 }
+}
+
+/// Apaga um mundo salvo.
+pub fn delete_world(dir: &Path, slot: usize) -> Result<(), String> {
+    let path = save_file_for(dir, slot);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("falha ao apagar {}: {e}", path.display())),
+    }
+}
+
 pub fn save_game(dir: &Path, g: &Game) -> Result<(), String> {
+    save_game_slot(dir, 1, g, None)
+}
+
+pub fn save_game_slot(dir: &Path, slot: usize, g: &Game, name: Option<&str>) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("não foi possível criar {}: {e}", dir.display()))?;
     let data = SaveData {
         version: SAVE_VERSION,
+        name: name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
         seed: g.world.seed,
         tiles_rle: rle_encode(&g.world.tiles),
         time: g.world.time,
@@ -142,41 +296,106 @@ pub fn save_game(dir: &Path, g: &Game) -> Result<(), String> {
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
     enc.write_all(&json).map_err(|e| format!("falha ao comprimir: {e}"))?;
     let bytes = enc.finish().map_err(|e| format!("falha ao comprimir: {e}"))?;
-    let path = save_file(dir);
-    let tmp = dir.join("world.json.gz.tmp");
+    let path = save_file_for(dir, slot);
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("world.json.gz");
+    let tmp = dir.join(format!("{fname}.tmp"));
     std::fs::write(&tmp, &bytes).map_err(|e| format!("falha ao escrever save: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("falha ao gravar save: {e}"))?;
     Ok(())
 }
 
-/// Guarda um save de formato antigo com outro nome (para não virar um botão
-/// "Continuar" quebrado) e devolve o caminho do backup, se houver.
+/// Guarda um save de formato antigo com outro nome (para não aparecer como
+/// mundo quebrado no seletor) e devolve o caminho do backup, se houver.
 pub fn archive_old_save(dir: &Path) -> Option<PathBuf> {
-    let path = save_file(dir);
-    let raw = std::fs::read(&path).ok()?;
-    let mut dec = GzDecoder::new(&raw[..]);
-    let mut json = Vec::new();
-    dec.read_to_end(&mut json).ok()?;
-    let data: SaveData = serde_json::from_slice(&json).ok()?;
+    archive_old_slot(dir, 1)
+}
+
+pub fn archive_old_slot(dir: &Path, slot: usize) -> Option<PathBuf> {
+    let path = save_file_for(dir, slot);
+    let data = read_save_data(&path).ok()?;
     if data.version >= SAVE_VERSION {
         return None;
     }
-    let bak = dir.join("world-antigo.json.gz");
+    let bak = dir.join(if slot <= 1 {
+        "world-antigo.json.gz".to_string()
+    } else {
+        format!("world-antigo-{slot}.json.gz")
+    });
     let _ = std::fs::copy(&path, &bak);
     let _ = std::fs::remove_file(&path);
     Some(bak)
 }
 
+/// Limpeza feita ao carregar um mundo:
+/// 1. remove água flutuando no ar em qualquer profundidade (o bug de lagos da
+///    0.2.0 também deixava água presa em cavernas);
+/// 2. conserta árvores: reconecta lacunas no tronco (abertas por água antiga)
+///    e remove restos de tronco/copa que ficaram flutuando sem base no chão.
+fn cleanup_loaded_tiles(tiles: &mut [u8], w: usize, h: usize) {
+    // 1) água: de baixo para cima em cada coluna; sem apoio sólido/líquido abaixo, some.
+    for x in 0..w {
+        for y in (0..h.saturating_sub(1)).rev() {
+            if tiles[y * w + x] != WATER {
+                continue;
+            }
+            let below = tiles[(y + 1) * w + x];
+            let supported = tile_def(below).solid || tile_def(below).liquid != 0;
+            if !supported {
+                tiles[y * w + x] = AIR;
+            }
+        }
+    }
+    // 2) árvores
+    for x in 0..w {
+        let ys: Vec<usize> = (0..h).filter(|&y| tiles[y * w + x] == TRUNK).collect();
+        if ys.is_empty() {
+            continue;
+        }
+        let top = ys[0];
+        let bottom = *ys.last().unwrap();
+        let supported = bottom + 1 < h && tile_def(tiles[(bottom + 1) * w + x]).solid;
+        if supported {
+            // árvore com base no chão: fecha lacunas de ar entre os troncos
+            for y in top..bottom {
+                if tiles[y * w + x] == AIR {
+                    tiles[y * w + x] = TRUNK;
+                }
+            }
+        } else {
+            // resto de árvore cortada que ficou flutuando: remove tronco e copa
+            for &y in &ys {
+                tiles[y * w + x] = AIR;
+            }
+            let y0 = top.saturating_sub(5);
+            let y1 = (bottom + 1).min(h - 1);
+            let x0 = x.saturating_sub(4);
+            let x1 = (x + 4).min(w - 1);
+            for yy in y0..=y1 {
+                for xx in x0..=x1 {
+                    if tiles[yy * w + xx] == LEAVES {
+                        tiles[yy * w + xx] = AIR;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn load_game(dir: &Path) -> Result<Option<Game>, String> {
-    let path = save_file(dir);
+    Ok(load_world(dir, 1)?.map(|(g, _)| g))
+}
+
+pub fn load_game_slot(dir: &Path, slot: usize) -> Result<Option<Game>, String> {
+    Ok(load_world(dir, slot)?.map(|(g, _)| g))
+}
+
+/// Carrega um mundo pelo slot e devolve também o nome salvo (se houver).
+pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String>)>, String> {
+    let path = save_file_for(dir, slot);
     if !path.is_file() {
         return Ok(None);
     }
-    let raw = std::fs::read(&path).map_err(|e| format!("falha ao ler save: {e}"))?;
-    let mut dec = GzDecoder::new(&raw[..]);
-    let mut json = Vec::new();
-    dec.read_to_end(&mut json).map_err(|e| format!("save corrompido: {e}"))?;
-    let data: SaveData = serde_json::from_slice(&json).map_err(|e| format!("save inválido: {e}"))?;
+    let data = read_save_data(&path)?;
     if data.version < SAVE_VERSION {
         return Err(format!(
             "{OLD_SAVE_PREFIX} (formato {}); nesta versão o mundo mudou de tamanho",
@@ -188,28 +407,10 @@ pub fn load_game(dir: &Path) -> Result<Option<Game>, String> {
     }
     let mut g = Game::new(data.seed);
     let expected = g.world.w * g.world.h;
-    let tiles = rle_decode(&data.tiles_rle, expected).ok_or_else(|| "mapa do save inválido".to_string())?;
-    // Limpeza de saves da 0.2.0: remove água que ficou flutuando no ar (bug da
-    // geração de lagos, corrigido na 0.2.1). Água apoiada no chão (lago raso ou
-    // poça de caverna) é mantida; qualquer água com ar embaixo é descartada.
-    let mut tiles = tiles;
+    let mut tiles = rle_decode(&data.tiles_rle, expected).ok_or_else(|| "mapa do save inválido".to_string())?;
     let w = g.world.w;
     let h = g.world.h;
-    for x in 0..w {
-        let sy = g.world.surface_at.get(x).copied().unwrap_or(0);
-        // de baixo para cima: água acima do chão sem apoio embaixo é descartada
-        // em cascata (a linha de cima perde o apoio quando a de baixo some)
-        for y in (0..(sy.min(h).saturating_sub(1))).rev() {
-            if tiles[y * w + x] != WATER {
-                continue;
-            }
-            let below = tiles[(y + 1) * w + x];
-            let supported = crate::world::tile_def(below).solid || crate::world::tile_def(below).liquid != 0;
-            if !supported {
-                tiles[y * w + x] = AIR;
-            }
-        }
-    }
+    cleanup_loaded_tiles(&mut tiles, w, h);
     g.world.tiles = tiles;
     g.world.time = data.time;
     g.world.day = data.day.max(1);
@@ -278,7 +479,7 @@ pub fn load_game(dir: &Path) -> Result<Option<Game>, String> {
     g.texts.clear();
     g.toasts.clear();
     g.spawn_timer = 4.0;
-    Ok(Some(g))
+    Ok(Some((g, data.name)))
 }
 
 /// Reconstrói o `Player` (usado em testes).
@@ -334,6 +535,124 @@ mod tests {
         assert!(bak.is_file());
         assert!(!save_file(dir.path()).exists());
         assert!(load_game(dir.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn limpeza_remove_agua_flutuante_e_conserta_arvores() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(99);
+        let w = g.world.w;
+        let h = g.world.h;
+        // água flutuando em caverna (bem abaixo da superfície, com ar embaixo)
+        let mut spot = None;
+        'busca: for y in 220..h - 6 {
+            for x in w / 3..2 * w / 3 {
+                if g.world.get(x, y) == AIR
+                    && g.world.get(x, y + 1) == AIR
+                    && g.world.get(x, y - 1) == AIR
+                {
+                    spot = Some((x, y));
+                    break 'busca;
+                }
+            }
+        }
+        let (wx, wy) = spot.expect("deveria achar ar no subsolo");
+        g.world.set(wx, wy, WATER);
+        g.world.set(wx, wy - 1, WATER);
+        // água apoiada em chão sólido (deve ficar)
+        let mut poça = None;
+        'poca: for y in 220..h - 3 {
+            for x in w / 3..2 * w / 3 {
+                if g.world.get(x, y) == AIR && tile_def(g.world.get(x, y + 1)).solid {
+                    poça = Some((x, y));
+                    break 'poca;
+                }
+            }
+        }
+        let (sx, sy) = poça.expect("deveria achar chão no subsolo");
+        g.world.set(sx, sy, WATER);
+        // árvore com lacuna no tronco e resto flutuante
+        let (tx, ty) = g
+            .world
+            .spawn_tile;
+        let _ = (tx, ty);
+        let mut tree = None;
+        'arvore: for x in 6..w - 6 {
+            for y in 20..200 {
+                if g.world.get(x, y) == TRUNK && g.world.get(x, y + 1) != TRUNK && tile_def(g.world.get(x, y + 1)).solid {
+                    tree = Some((x, y));
+                    break 'arvore;
+                }
+            }
+        }
+        let (tx, ty) = tree.expect("deveria existir árvore");
+        g.world.set(tx, ty - 2, AIR);
+        g.world.set(tx, ty - 3, AIR);
+        let top = (1..ty).find(|&y| g.world.get(tx, y) == TRUNK).unwrap();
+        // outra árvore: remove a base para o resto ficar flutuando
+        let mut tree2 = None;
+        'arvore2: for x in 6..w - 6 {
+            if (x as i32 - tx as i32).abs() < 12 {
+                continue;
+            }
+            for y in 20..200 {
+                if g.world.get(x, y) == TRUNK && g.world.get(x, y + 1) != TRUNK && tile_def(g.world.get(x, y + 1)).solid {
+                    tree2 = Some((x, y));
+                    break 'arvore2;
+                }
+            }
+        }
+        let (ux, uy) = tree2.expect("deveria existir outra árvore");
+        g.world.set(ux, uy, AIR);
+        let utop = (1..uy).find(|&y| g.world.get(ux, y) == TRUNK).unwrap();
+
+        save_game(dir.path(), &g).unwrap();
+        let g2 = load_game(dir.path()).unwrap().expect("save carregado");
+        // água flutuante removida (em cascata) e a poça apoiada mantida
+        assert_eq!(g2.world.get(wx, wy), AIR);
+        assert_eq!(g2.world.get(wx, wy - 1), AIR);
+        assert_eq!(g2.world.get(sx, sy), WATER);
+        // lacuna fechada
+        assert_eq!(g2.world.get(tx, ty - 2), TRUNK);
+        assert_eq!(g2.world.get(tx, ty - 3), TRUNK);
+        assert_eq!(g2.world.get(tx, top), TRUNK);
+        // resto flutuante removido
+        for yy in utop..uy {
+            assert_ne!(g2.world.get(ux, yy), TRUNK, "tronco flutuante sobrou em y={yy}");
+        }
+    }
+
+    #[test]
+    fn seletor_lista_cria_e_apaga_mundos() {
+        let dir = tempfile::tempdir().unwrap();
+        let g1 = Game::new(1);
+        let g2 = Game::new(2);
+        assert_eq!(next_slot(dir.path()), 1);
+        save_game_slot(dir.path(), 1, &g1, Some("Principal")).unwrap();
+        assert_eq!(next_slot(dir.path()), 2);
+        save_game_slot(dir.path(), 2, &g2, Some("Do amigo")).unwrap();
+        assert!(dir.path().join("world-2.json.gz").is_file());
+        assert_eq!(slot_from_file_name("world.json.gz"), Some(1));
+        assert_eq!(slot_from_file_name("world-2.json.gz"), Some(2));
+        assert_eq!(slot_from_file_name("world-1.json.gz"), None);
+        assert_eq!(slot_from_file_name("world-antigo.json.gz"), None);
+        let list = list_worlds(dir.path());
+        assert_eq!(list.len(), 2);
+        let names: Vec<_> = list.iter().map(|w| w.name.as_str()).collect();
+        assert!(names.contains(&"Principal") && names.contains(&"Do amigo"));
+        assert!(list.iter().all(|w| w.playable()));
+        let (g, name) = load_world(dir.path(), 2).unwrap().unwrap();
+        assert_eq!(g.world.seed, 2);
+        assert_eq!(name.as_deref(), Some("Do amigo"));
+        delete_world(dir.path(), 2).unwrap();
+        assert_eq!(list_worlds(dir.path()).len(), 1);
+        assert!(!dir.path().join("world-2.json.gz").exists());
+        // save antigo sem nome no slot 1 aparece como "Mundo 1"
+        save_game(dir.path(), &g1).unwrap();
+        let list = list_worlds(dir.path());
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].slot, 1);
+        assert_eq!(list[0].name, "Mundo 1");
     }
 
     #[test]

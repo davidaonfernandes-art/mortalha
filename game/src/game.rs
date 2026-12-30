@@ -465,6 +465,7 @@ impl Game {
             if self.player.respawn_t <= 0.0 {
                 self.respawn();
             }
+            self.world.ensure_light();
             return;
         }
 
@@ -475,6 +476,9 @@ impl Game {
         self.update_particles(dt);
         self.try_spawn_enemies(dt);
         self.check_npc_arrivals(dt);
+        // recalcula a iluminação quando tochas/blocos mudam (antes só era
+        // recalculada ao carregar o mundo, por isso a tocha só brilhava ao sair e voltar)
+        self.world.ensure_light();
     }
 
     fn respawn(&mut self) {
@@ -819,13 +823,22 @@ impl Game {
         if tile == TRUNK {
             let mut top = ty;
             let mut yy = ty - 1;
-            while yy >= 1 && self.world.tile_i(tx, yy) == TRUNK {
-                self.world.set(tx as usize, yy as usize, AIR);
-                let (px, py) = ((tx as f32 + 0.5) * TILE, (yy as f32 + 0.5) * TILE);
-                self.give_or_drop("wood", 1, px, py, false);
-                self.burst(px, py, 3, crate::sprites::tile_particle_color(TRUNK), 50.0);
-                top = yy;
-                yy -= 1;
+            // atravessa pequenos vãos de ar/folhas para não deixar pedaços
+            // da árvore flutuando em mundos antigos com tronco "quebrado"
+            while yy >= 1 && ty - yy <= 24 {
+                let t = self.world.tile_i(tx, yy);
+                if t == TRUNK {
+                    self.world.set(tx as usize, yy as usize, AIR);
+                    let (px, py) = ((tx as f32 + 0.5) * TILE, (yy as f32 + 0.5) * TILE);
+                    self.give_or_drop("wood", 1, px, py, false);
+                    self.burst(px, py, 3, crate::sprites::tile_particle_color(TRUNK), 50.0);
+                    top = yy;
+                    yy -= 1;
+                } else if t == AIR || t == LEAVES {
+                    yy -= 1;
+                } else {
+                    break;
+                }
             }
             let r = 6i32;
             for ly in (top - r).max(1)..=(top + 2).min(self.world.h as i32 - 2) {
@@ -1675,6 +1688,59 @@ mod tests {
             .filter(|&(lx, ly)| g.world.tile_i(lx, ly) == LEAVES)
             .count();
         assert!(leaves_near <= 2, "folhas restantes perto do topo: {leaves_near}");
+    }
+
+    #[test]
+    fn tocha_ilumina_na_hora_sem_recarregar() {
+        let mut g = new_game(77);
+        for _ in 0..20 {
+            g.update(1.0 / 60.0, &Controls::default());
+        }
+        let px = (g.player.cx() / TILE).floor() as i32;
+        let py = (g.player.cy() / TILE).floor() as i32;
+        let (tx, ty) = (px + 2, py);
+        assert_eq!(g.world.tile_i(tx, ty), AIR);
+        let i = ty as usize * g.world.w + tx as usize;
+        assert_eq!(g.world.blk[i], 0, "sem tocha, sem luz de bloco");
+        // coloca a tocha (o mesmo caminho de try_place) e roda um quadro
+        g.world.set(tx as usize, ty as usize, TORCH);
+        assert!(g.world.light_dirty);
+        g.update(1.0 / 60.0, &Controls::default());
+        assert!(!g.world.light_dirty, "o update precisa recalcular a luz");
+        assert!(g.world.blk[i] >= 13, "tocha deveria iluminar o próprio tile: {}", g.world.blk[i]);
+        let j = (ty as usize) * g.world.w + (tx as usize + 1);
+        assert!(g.world.blk[j] > 0, "luz da tocha deveria se espalhar para o lado");
+    }
+
+    #[test]
+    fn cortar_base_derruba_arvore_com_lacuna_no_tronco() {
+        let mut g = new_game(4242);
+        for _ in 0..60 {
+            g.update(1.0 / 60.0, &Controls::default());
+        }
+        let w = g.world.w;
+        let mut found = None;
+        'outer: for x in 6..(w as i32 - 6) {
+            for y in 20..200 {
+                if g.world.tile_i(x, y) == TRUNK
+                    && g.world.tile_i(x, y + 1) != TRUNK
+                    && crate::world::tile_def(g.world.tile_i(x, y + 1)).solid
+                {
+                    found = Some((x, y));
+                    break 'outer;
+                }
+            }
+        }
+        let (tx, ty) = found.expect("deveria existir uma árvore");
+        // abre uma lacuna de 3 tiles no meio do tronco (como nos saves antigos)
+        for dy in 1..=3 {
+            g.world.set(tx as usize, (ty - dy) as usize, AIR);
+        }
+        assert_eq!(g.world.tile_i(tx, ty - 4), TRUNK, "tronco acima da lacuna");
+        g.break_tile(tx, ty);
+        for yy in (ty - 24).max(1)..=ty {
+            assert_ne!(g.world.tile_i(tx, yy), TRUNK, "sobrou tronco em y={yy}");
+        }
     }
 
     #[test]
