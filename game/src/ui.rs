@@ -626,7 +626,15 @@ pub fn draw_hud(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state: &mut
                 .order(Order::Foreground)
                 .interactable(false)
                 .show(ctx, |ui| {
-                    ui.label(RichText::new(name).font(f_pixel(20.0)).color(fill_alpha(GOLD_BRIGHT, a)));
+                    // sem largura máxima e sem quebra de linha: o nome aparece
+                    // escrito na horizontal, de uma vez só
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(name).font(f_pixel(20.0)).color(fill_alpha(GOLD_BRIGHT, a)),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
+                    );
                 });
         }
     }

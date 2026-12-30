@@ -865,7 +865,10 @@ impl App {
                     chosen = Some(i);
                 }
             }
-            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            // usa o delta bruto (um "clique" da roda = um evento só); o
+            // smooth_scroll_delta se reparte por vários quadros e fazia a
+            // hotbar dar a volta inteira com um único giro
+            let scroll = ctx.input(|i| i.raw_scroll_delta.y);
             if chosen.is_none() && scroll.abs() > 0.4 && !over_ui {
                 if let Some(g) = self.game.as_ref() {
                     let cur = g.selected % inventory::HOTBAR;
