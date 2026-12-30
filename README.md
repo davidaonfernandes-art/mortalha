@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.1.1** e o jogo **Mortalha 0.2.1** estão publicados. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.0** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.2.1
+## O jogo — Mortalha 0.3.0
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
@@ -59,7 +59,17 @@ mortalha --seed <n>         # semente usada no modo de captura (padrão: 2024)
 mortalha --save-dir <pasta> # pasta de saves alternativa
 ```
 
-## Baixar e instalar o launcher (Linux x64)
+## Baixar e instalar o launcher (Linux x64 e Windows x64)
+
+### Windows 10/11 x64
+
+1. Baixe `mortalha-launcher-windows-x64.exe` na página de releases e execute.
+2. Clique em **Jogar/Instalar** — o launcher baixa `mortalha-windows-x64.zip`, confere os hashes e inicia `mortalha.exe`.
+3. Se o SmartScreen avisar sobre app desconhecido: "Mais informações → Executar assim mesmo".
+
+Sem launcher: baixe `mortalha-windows-x64.zip`, extraia e execute `mortalha.exe`. O save fica em `%LOCALAPPDATA%\mortalha\save\world.json.gz`.
+
+### Linux x64
 
 Opção 1 — pelo terminal:
 
@@ -105,14 +115,15 @@ mortalha-launcher --version | --help
 
 Opções: `--home <pasta>`, `--repo <dono/repo>`, `--api-base <url>`. Variáveis de ambiente equivalentes: `MORTALHA_HOME`, `MORTALHA_REPO`, `MORTALHA_API_BASE`, `GITHUB_TOKEN`.
 
-### Onde ficam as coisas (Linux)
+### Onde ficam as coisas
 
-| Pasta | Conteúdo |
-| --- | --- |
-| `~/.config/mortalha/` | preferências (`settings.json`) |
-| `~/.local/share/mortalha/versions/<versão>/` | versões do jogo instaladas |
-| `~/.local/share/mortalha/logs/` | `launcher.log`, `game.log` |
-| `~/.cache/mortalha/` | downloads, cache da última verificação e atualização do launcher |
+| Pasta (Linux) | Pasta (Windows) | Conteúdo |
+| --- | --- | --- |
+| `~/.config/mortalha/` | `%APPDATA%\mortalha\config\` | preferências (`settings.json`) |
+| `~/.local/share/mortalha/versions/<versão>/` | `%APPDATA%\mortalha\data\versions\<versão>\` | versões do jogo instaladas |
+| `~/.local/share/mortalha/logs/` | `%APPDATA%\mortalha\data\logs\` | `launcher.log`, `game.log` |
+| `~/.cache/mortalha/` | `%LOCALAPPDATA%\mortalha\cache\` | downloads, cache da última verificação e atualização do launcher |
+| `~/.local/share/mortalha/save/` | `%LOCALAPPDATA%\mortalha\save\` | save do jogo (`world.json.gz`) |
 
 ## Como as atualizações funcionam
 
@@ -120,13 +131,15 @@ Cada release do jogo (`v0.1.0`, `v0.2.0`, ...) publica estes arquivos:
 
 | Arquivo | Para que serve |
 | --- | --- |
-| `mortalha-linux-x64.tar.gz` | pacote do jogo (executável `mortalha` + Lua + assets) |
-| `manifest.json` | versão, executável, argumentos, **sha256 de cada arquivo** e informações do launcher (`launcher: {version, asset, sha256}`) |
-| `mortalha-launcher-linux-x64` | binário do launcher (permite a auto-atualização do launcher) |
+| `mortalha-linux-x64.tar.gz` | pacote do jogo para Linux (executável `mortalha` + licenças/LEIA-ME; Lua e arte são embutidos) |
+| `mortalha-windows-x64.zip` | pacote do jogo para Windows (executável `mortalha.exe` + licenças/LEIA-ME) |
+| `manifest.json` | versão, **sha256 de cada arquivo por plataforma** (`platforms.linux_x64` e `platforms.windows_x64`, cada uma com `executable`, `args`, `files` e `launcher`) — os campos do topo continuam sendo o padrão Linux, para launchers antigos |
+| `mortalha-launcher-linux-x64` | binário do launcher para Linux (auto-atualização) |
+| `mortalha-launcher-windows-x64.exe` | binário do launcher para Windows (auto-atualização) |
 
-O launcher consulta `GET /repos/davidaonfernandes-art/mortalha/releases`, normaliza tudo pela lógica em Lua (`launcher/lua/launcher.lua`), baixa o pacote da versão mais recente compatível com a plataforma, confere o hash, extrai em `versions/<versão>/`, verifica cada arquivo contra o `manifest.json` e só então troca a versão ativa.
+O launcher consulta `GET /repos/davidaonfernandes-art/mortalha/releases`, normaliza tudo pela lógica em Lua (`launcher/lua/launcher.lua`), escolhe o pacote da plataforma atual (`linux_x64` → `.tar.gz`, `windows_x64` → `.zip`), confere o hash, extrai em `versions/<versão>/`, verifica cada arquivo contra a seção da plataforma no `manifest.json` e só então troca a versão ativa. No Windows o save do jogo fica em `%LOCALAPPDATA%\mortalha\save` e o launcher usa `%APPDATA%\mortalha` para config/versões/logs.
 
-Releases só do launcher usam a tag `launcher-v<versão>` (ex.: `launcher-v0.1.0`) e contêm apenas o binário do launcher — o launcher ignora essas releases ao procurar versões do jogo.
+Releases só do launcher usam a tag `launcher-v<versão>` (ex.: `launcher-v0.2.0`) e contêm apenas os binários do launcher — o launcher ignora essas releases ao procurar versões do jogo.
 
 ## Estrutura do repositório
 
@@ -160,7 +173,8 @@ game/                     Mortalha (Rust + Lua)
   src/theme.rs            fontes e paleta
   assets/fonts, assets/licenses
 tools/
-  publish.sh              publica releases no GitHub (launcher ou jogo)
+  publish.sh              publica releases no GitHub (launcher ou jogo, com --windows para incluir o pacote .zip)
+  build_windows.sh        compila jogo e launcher para Windows (cargo-xwin) e monta dist/windows-stage
   gh_release.py           criador de releases/assets via API do GitHub
   make_fake_release.py    gera um "GitHub Releases" falso para testes locais
   mock_github.py          servidor local que imita a API de releases
@@ -205,11 +219,14 @@ Pré-requisito: um token do GitHub com permissão **Contents: Read and write** n
 
 ```bash
 tools/publish.sh check                         # confere repo, versão e token
-tools/publish.sh launcher                      # publica launcher-v<versão>
-tools/publish.sh game <pasta-do-jogo> <versão> --title "Mortalha 0.1.0" --notes notas.md
+tools/build_windows.sh                         # (opcional) compila jogo + launcher para Windows
+tools/publish.sh launcher                      # publica launcher-v<versão> (Linux e, se houver, Windows)
+tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.0" --notes notas.md
 ```
 
-O comando `game` compila o launcher, empacota `<pasta-do-jogo>` (que precisa conter o executável `mortalha`), gera o `manifest.json` com os hashes e envia tudo como uma nova release `v<versão>`. Para lançar uma atualização, basta aumentar a versão — quem já tem o launcher recebe o aviso e instala com um clique.
+O comando `game` compila o launcher (Linux), empacota `<pasta-linux>` (que precisa conter `mortalha`), e com `--windows` empacota também `dist/windows-stage` (que precisa conter `mortalha.exe`, gerado por `tools/build_windows.sh`) em `mortalha-windows-x64.zip`. O `manifest.json` sai com os hashes das duas plataformas e a release `v<versão>` recebe os dois pacotes e os dois launchers. Para lançar uma atualização, basta aumentar a versão — quem já tem o launcher (em qualquer sistema) recebe o aviso e instala com um clique.
+
+Para compilar o jogo/launcher para Windows no Linux são necessários (uma vez): `rustup target add x86_64-pc-windows-msvc`, `cargo install --locked cargo-xwin` e `clang-cl`/`lld-link` (LLVM) no PATH.
 
 ## Roteiro do jogo
 

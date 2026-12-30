@@ -65,6 +65,19 @@ pub fn save_dir() -> PathBuf {
             return PathBuf::from(home).join("data").join("save");
         }
     }
+    if cfg!(windows) {
+        // Windows: %LOCALAPPDATA%\mortalha\save (ou %APPDATA%\mortalha\save)
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.trim().is_empty() {
+                return PathBuf::from(local).join("mortalha").join("save");
+            }
+        }
+        if let Ok(roaming) = std::env::var("APPDATA") {
+            if !roaming.trim().is_empty() {
+                return PathBuf::from(roaming).join("mortalha").join("save");
+            }
+        }
+    }
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.trim().is_empty() {
             return PathBuf::from(xdg).join("mortalha").join("save");

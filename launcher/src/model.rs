@@ -311,6 +311,46 @@ pub struct Manifest {
     pub files: BTreeMap<String, String>,
     #[serde(default)]
     pub launcher: Option<LauncherInfo>,
+    /// Manifesto por plataforma ("linux_x64", "windows_x64", ...). Quando a
+    /// plataforma atual está aqui, ela vale no lugar dos campos acima (que
+    /// continuam sendo o padrão para launchers antigos).
+    #[serde(default)]
+    pub platforms: BTreeMap<String, ManifestPlatform>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ManifestPlatform {
+    #[serde(default)]
+    pub executable: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub launcher: Option<LauncherInfo>,
+}
+
+impl Manifest {
+    /// Resolve o manifesto para uma plataforma, caindo nos campos de cima
+    /// quando a release só tem o pacote padrão (Linux).
+    pub fn for_platform(&self, platform_key: &str) -> Manifest {
+        match self.platforms.get(platform_key) {
+            Some(p) if !p.executable.trim().is_empty() && !p.files.is_empty() => Manifest {
+                version: self.version.clone(),
+                tag: self.tag.clone(),
+                executable: p.executable.clone(),
+                args: p.args.clone(),
+                files: p.files.clone(),
+                launcher: p.launcher.clone(),
+                platforms: BTreeMap::new(),
+            },
+            _ => {
+                let mut m = self.clone();
+                m.platforms.clear();
+                m
+            }
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

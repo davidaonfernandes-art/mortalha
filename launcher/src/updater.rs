@@ -118,9 +118,11 @@ pub fn install_release(
     let exe_rel_str = exe_rel.to_string_lossy().replace('\\', "/");
 
     let file_name = base_name(&asset.name).unwrap_or_else(|| format!("mortalha-{version}.tar.gz"));
-    if !file_name.ends_with(".tar.gz") {
+    let lower = file_name.to_lowercase();
+    let is_zip = lower.ends_with(".zip");
+    if !is_zip && !lower.ends_with(".tar.gz") {
         return Err(format!(
-            "formato de pacote não suportado: '{file_name}' (esperado .tar.gz)"
+            "formato de pacote não suportado: '{file_name}' (esperado .tar.gz ou .zip)"
         ));
     }
 
@@ -171,7 +173,12 @@ pub fn install_release(
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|e| format!("não foi possível criar a pasta temporária: {e}"))?;
 
-    if let Err(e) = extract_tar_gz(&part_path, &staging) {
+    let extracted = if is_zip {
+        extract_zip(&part_path, &staging)
+    } else {
+        extract_tar_gz(&part_path, &staging)
+    };
+    if let Err(e) = extracted {
         let _ = fs::remove_dir_all(&staging);
         let _ = fs::remove_file(&part_path);
         return Err(format!("falha ao extrair o pacote: {e}"));
@@ -290,6 +297,43 @@ fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn extract_zip(archive: &Path, dest: &Path) -> Result<(), String> {
+    let file = File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(|e| format!("pacote zip inválido: {e}"))?;
+    let mut files = 0usize;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let raw = entry.name().replace('\\', "/");
+        if entry.is_dir() {
+            let Some(rel) = safe_rel(&raw) else {
+                if raw.chars().all(|c| matches!(c, '.' | '/')) {
+                    continue;
+                }
+                return Err(format!("caminho inválido dentro do pacote: '{raw}'"));
+            };
+            fs::create_dir_all(dest.join(rel)).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let rel = safe_rel(&raw).ok_or_else(|| format!("caminho inválido dentro do pacote: '{raw}'"))?;
+        files += 1;
+        if files > MAX_FILES_IN_PACKAGE {
+            return Err("pacote com arquivos demais".into());
+        }
+        let out = dest.join(&rel);
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut writer = File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut writer).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&out, fs::Permissions::from_mode(mode));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn ensure_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -336,7 +380,8 @@ pub fn fetch_manifest(gh: &GitHub, release: &NormalizedRelease) -> Result<Option
     let text = gh.fetch_text(&asset.url).map_err(|e| e.message)?;
     let manifest: Manifest =
         serde_json::from_str(&text).map_err(|e| format!("manifesto inválido: {e}"))?;
-    Ok(Some(manifest))
+    let pkey = format!("{}_{}", crate::lua_engine::current_os(), crate::lua_engine::current_arch());
+    Ok(Some(manifest.for_platform(&pkey)))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -469,7 +514,56 @@ pub fn apply_launcher_update(new_bin: &Path) -> Result<(), String> {
             )),
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        // Mesma troca do Linux; no Windows renomear o .exe em uso é permitido
+        // (apagar não), então o antigo fica como ".old" e some na próxima vez.
+        let exe = std::env::current_exe().map_err(|e| format!("não foi possível localizar o launcher atual: {e}"))?;
+        let dir = exe
+            .parent()
+            .ok_or_else(|| "não foi possível descobrir a pasta do launcher".to_string())?;
+        let file_name = exe
+            .file_name()
+            .ok_or_else(|| "nome do executável inválido".to_string())?
+            .to_string_lossy()
+            .to_string();
+        let staged = dir.join(format!(".{file_name}.new"));
+        let old = dir.join(format!(".{file_name}.old"));
+
+        fs::copy(new_bin, &staged).map_err(|e| {
+            format!(
+                "sem permissão para atualizar o launcher em {}: {e}",
+                dir.display()
+            )
+        })?;
+        let _ = fs::remove_file(&old);
+        if let Err(e) = fs::rename(&exe, &old) {
+            let _ = fs::remove_file(&staged);
+            return Err(format!("não foi possível substituir o launcher em uso: {e}"));
+        }
+        if let Err(e) = fs::rename(&staged, &exe) {
+            let _ = fs::rename(&old, &exe);
+            let _ = fs::remove_file(&staged);
+            return Err(format!("não foi possível ativar o novo launcher: {e}"));
+        }
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        match Command::new(&exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(DETACHED_PROCESS)
+            .spawn()
+        {
+            Ok(_) => Ok(()),
+            Err(e) => Err(format!(
+                "launcher atualizado, mas não foi possível reabri-lo automaticamente: {e}"
+            )),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = new_bin;
         Err("atualização automática do launcher não é suportada nesta plataforma".into())
@@ -552,6 +646,65 @@ mod tests {
         assert!(launcher_update_info(Some(&m), &rel_sem, "0.1.0", cmp).is_none());
         m.launcher.as_mut().unwrap().sha256 = "xyz".into();
         assert!(launcher_update_info(Some(&m), &rel, "0.1.0", cmp).is_none());
+    }
+
+    #[test]
+    fn manifesto_por_plataforma() {
+        let json = r#"{
+            "version": "0.3.0", "tag": "v0.3.0",
+            "executable": "mortalha", "args": [], "files": {"mortalha": "aa"},
+            "launcher": {"version": "0.2.0", "asset": "mortalha-launcher-linux-x64", "sha256": "bb"},
+            "platforms": {
+                "linux_x64": {"executable": "mortalha", "args": [], "files": {"mortalha": "aa"}, "launcher": {"version": "0.2.0", "asset": "mortalha-launcher-linux-x64", "sha256": "bb"}},
+                "windows_x64": {"executable": "mortalha.exe", "args": ["--x"], "files": {"mortalha.exe": "cc", "LEIA-ME.txt": "dd"}, "launcher": {"version": "0.2.0", "asset": "mortalha-launcher-windows-x64.exe", "sha256": "ee"}}
+            }
+        }"#;
+        let m: Manifest = serde_json::from_str(json).unwrap();
+        let lin = m.for_platform("linux_x64");
+        assert_eq!(lin.executable, "mortalha");
+        assert!(lin.files.contains_key("mortalha"));
+        let win = m.for_platform("windows_x64");
+        assert_eq!(win.executable, "mortalha.exe");
+        assert!(win.files.contains_key("mortalha.exe"));
+        assert_eq!(win.args, vec!["--x".to_string()]);
+        assert_eq!(win.launcher.as_ref().unwrap().asset, "mortalha-launcher-windows-x64.exe");
+        // plataforma sem entrada própria usa o manifesto padrão (compatível com releases antigas)
+        let old: Manifest = serde_json::from_str(r#"{"version":"0.1.0","executable":"mortalha","files":{"mortalha":"aa"}}"#).unwrap();
+        assert_eq!(old.for_platform("windows_x64").executable, "mortalha");
+        assert!(old.for_platform("windows_x64").launcher.is_none());
+    }
+
+    #[test]
+    fn extract_zip_extrai_e_recusa_travessia() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("pkg.zip");
+        {
+            let f = File::create(&archive).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            z.start_file("mortalha.exe", opt).unwrap();
+            z.write_all(b"binario").unwrap();
+            z.start_file("licencas/fonte.txt", opt).unwrap();
+            z.write_all(b"lic").unwrap();
+            z.finish().unwrap();
+        }
+        let out = dir.path().join("out");
+        extract_zip(&archive, &out).expect("zip simples deve extrair");
+        assert_eq!(fs::read(out.join("mortalha.exe")).unwrap(), b"binario");
+        assert_eq!(fs::read(out.join("licencas").join("fonte.txt")).unwrap(), b"lic");
+
+        // zip malicioso: entrada com travessia de diretório é recusada
+        let evil = dir.path().join("evil.zip");
+        {
+            let f = File::create(&evil).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            z.start_file("../fora.txt", opt).unwrap();
+            z.write_all(b"x").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(extract_zip(&evil, &dir.path().join("out2")).is_err());
     }
 
     #[test]

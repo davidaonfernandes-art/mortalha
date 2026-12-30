@@ -1,5 +1,6 @@
 // Mortalha Launcher — Rust + Lua
 // Interface gráfica em egui/eframe, lógica em Lua (embutida no binário).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod cli;

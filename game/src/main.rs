@@ -1,6 +1,7 @@
 //! Mortalha — jogo (Rust + Lua).
 //! Ponto de entrada: linha de comando, janela (eframe/egui), laço principal,
 //! entrada do jogador e modo de captura de telas (`--capture <dir>`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod data;
 mod game;
