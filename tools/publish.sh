@@ -161,7 +161,10 @@ cmd_game() {
 
   step "Empacotando $SRC -> $GAME_ASSET"
   # Pacote reproduzível: ordem fixa, dono 0, mtime fixo e gzip sem timestamp.
-  ( cd "$SRC" && tar --sort=name --mtime='2026-01-01 00:00:00Z' --owner=0 --group=0 --numeric-owner -cf - . ) \
+  # Lista o conteúdo sem a entrada raiz "./" (alguns extratadores a recusam).
+  ( cd "$SRC" && find . -mindepth 1 -printf '%P\0' \
+      | tar --null --no-recursion --sort=name --mtime='2026-01-01 00:00:00Z' \
+        --owner=0 --group=0 --numeric-owner -cf - -T - ) \
     | gzip -n -9 > "$OUT/$GAME_ASSET"
   echo "  $OUT/$GAME_ASSET ($(du -h "$OUT/$GAME_ASSET" | cut -f1))"
 

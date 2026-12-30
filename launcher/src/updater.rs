@@ -258,13 +258,22 @@ fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
         let etype = entry.header().entry_type();
         let raw_path = entry.path().map_err(|e| e.to_string())?.into_owned();
         let rel_str = raw_path.to_string_lossy().replace('\\', "/");
-        let rel = safe_rel(&rel_str)
-            .ok_or_else(|| format!("caminho inválido dentro do pacote: '{rel_str}'"))?;
-        let out = dest.join(&rel);
         if etype.is_dir() {
+            // Pacotes criados com `tar -cf - .` trazem uma entrada para a raiz
+            // ("./"); ela não tem destino próprio e deve ser ignorada.
+            let Some(rel) = safe_rel(&rel_str) else {
+                if rel_str.chars().all(|c| matches!(c, '.' | '/')) {
+                    continue;
+                }
+                return Err(format!("caminho inválido dentro do pacote: '{rel_str}'"));
+            };
+            let out = dest.join(&rel);
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             continue;
         }
+        let rel = safe_rel(&rel_str)
+            .ok_or_else(|| format!("caminho inválido dentro do pacote: '{rel_str}'"))?;
+        let out = dest.join(&rel);
         if !etype.is_file() {
             // Links simbólicos, hardlinks e dispositivos são ignorados de propósito.
             continue;
@@ -558,5 +567,51 @@ mod tests {
         m.files.remove("a.txt");
         m.files.insert("b.txt".into(), "0".repeat(64));
         assert!(verify_files(dir.path(), &m).is_err());
+    }
+
+    #[test]
+    fn extract_aceita_entrada_raiz_e_recusa_travessia() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(src.join("licencas")).unwrap();
+        fs::write(src.join("mortalha"), b"binario").unwrap();
+        fs::write(src.join("licencas").join("fonte.txt"), b"lic").unwrap();
+        let archive = dir.path().join("pacote.tar.gz");
+        {
+            let f = File::create(&archive).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut b = tar::Builder::new(enc);
+            // como `tar -cf - .` faz: uma entrada de diretório para a raiz "./"
+            b.append_dir(".", &src).unwrap();
+            b.append_dir_all("licencas", src.join("licencas")).unwrap();
+            b.append_path_with_name(src.join("mortalha"), "mortalha").unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
+        let out = dir.path().join("out");
+        extract_tar_gz(&archive, &out).expect("pacote com ./ deve extrair");
+        assert_eq!(fs::read(out.join("mortalha")).unwrap(), b"binario");
+        assert_eq!(fs::read(out.join("licencas").join("fonte.txt")).unwrap(), b"lic");
+
+        // pacote malicioso: arquivo com travessia de diretório é recusado
+        let evil = dir.path().join("evil.tar.gz");
+        {
+            let f = File::create(&evil).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut b = tar::Builder::new(enc);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(7);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            {
+                let gnu = h.as_gnu_mut().unwrap();
+                let name = b"../fora";
+                gnu.name[..name.len()].copy_from_slice(name);
+            }
+            h.set_cksum();
+            b.append(&h, &b"binario"[..]).unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
+        let out2 = dir.path().join("out2");
+        assert!(extract_tar_gz(&evil, &out2).is_err());
     }
 }

@@ -85,6 +85,10 @@ fn parse_args<I: IntoIterator<Item = String>>(it: I) -> Args {
                 Some(v) if !v.starts_with("--") => a.save_dir = Some(PathBuf::from(v)),
                 _ => a.error = Some("--save-dir exige um diretório".into()),
             },
+            // O launcher repassa a própria versão ao iniciar o jogo; é só informativo.
+            "--launcher-version" => {
+                let _ = it.next();
+            }
             other => {
                 if other.starts_with("--capture=") {
                     a.capture_dir = Some(PathBuf::from(&other["--capture=".len()..]));
@@ -95,6 +99,8 @@ fn parse_args<I: IntoIterator<Item = String>>(it: I) -> Args {
                     }
                 } else if other.starts_with("--save-dir=") {
                     a.save_dir = Some(PathBuf::from(&other["--save-dir=".len()..]));
+                } else if other.starts_with("--launcher-version=") {
+                    // informativo: o launcher avisa qual versão dele iniciou o jogo
                 } else {
                     a.error = Some(format!("opção desconhecida: {other} (use --help)"));
                 }
@@ -1099,3 +1105,23 @@ impl eframe::App for App {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opcoes_do_launcher_sao_aceitas() {
+        let a = parse_args(["--launcher-version=0.1.0".to_string(), "--seed=7".into()]);
+        assert!(a.error.is_none());
+        assert_eq!(a.seed, Some(7));
+        let b = parse_args(["--launcher-version".into(), "0.1.1".into()]);
+        assert!(b.error.is_none());
+        let c = parse_args(["--desconhecida".into()]);
+        assert!(c.error.is_some());
+        let d = parse_args(["--capture".into(), "/tmp/x".into(), "--save-dir".into(), "/tmp/s".into()]);
+        assert!(d.error.is_none());
+        assert!(d.capture_dir.is_some());
+        assert!(d.save_dir.is_some());
+    }
+}
