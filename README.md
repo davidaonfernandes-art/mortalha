@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.2** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.3** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.3.2
+## O jogo — Mortalha 0.3.3
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
@@ -21,6 +21,7 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 - **Explorar** um mundo de 1000 x 480 blocos com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios).
 - **Blocos pequenos, no estilo Terraria**: o personagem tem cerca de 1,2 x 2,6 blocos de altura, então a tela mostra uns 51 x 32 blocos e as construções, cavernas e árvores ficam na proporção do Terraria.
 - **Árvores de verdade**: o tronco **não é sólido** — dá para passar na frente das árvores sem quebrar nada. Cavar a base do tronco derruba a árvore inteira (todos os troncos viram madeira e a copa de folhas some). O bloco de madeira colocado pelo jogador continua sólido, como no Terraria.
+- **Inventário livre (estilo Minecraft/Terraria)**: clique para pegar e soltar pilhas, arraste de um espaço para outro, botão direito pega metade ou solta 1 unidade, itens iguais se juntam, itens diferentes trocam de lugar, Shift+clique move entre atalho e mochila e soltar fora do painel joga o item no chão. As teclas 1-0 continuam escolhendo o atalho com o inventário aberto.
 - **Seletor de mundos**: o menu lista todos os mundos salvos (nome, dia, vida, abates) com botões **Jogar** e **Apagar**, além de **Novo mundo** com nome e semente opcionais. O save principal continua em `world.json.gz` e os demais em `world-2.json.gz`, `world-3.json.gz`...
 - **Mineração e construção** bloco a bloco, com tochas que iluminam na hora (a luz é recalculada assim que um bloco ou tocha muda) e um sistema de luz por tiles (céu, tochas e lava).
 - **Água e árvores consertadas**: a geração de lagos em cavernas não deixa mais água flutuando; ao carregar mundos antigos, água sem apoio é removida em qualquer profundidade, lacunas no tronco das árvores são fechadas e restos de árvore flutuando são limpos. Cortar a base de uma árvore com tronco "quebrado" derruba tudo.
@@ -223,7 +224,7 @@ Pré-requisito: um token do GitHub com permissão **Contents: Read and write** n
 tools/publish.sh check                         # confere repo, versão e token
 tools/build_windows.sh                         # (opcional) compila jogo + launcher para Windows
 tools/publish.sh launcher                      # publica launcher-v<versão> (Linux e, se houver, Windows)
-tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.2" --notes notas.md
+tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.3" --notes notas.md
 ```
 
 O comando `game` compila o launcher (Linux), empacota `<pasta-linux>` (que precisa conter `mortalha`), e com `--windows` empacota também `dist/windows-stage` (que precisa conter `mortalha.exe`, gerado por `tools/build_windows.sh`) em `mortalha-windows-x64.zip`. O `manifest.json` sai com os hashes das duas plataformas e a release `v<versão>` recebe os dois pacotes e os dois launchers. Para lançar uma atualização, basta aumentar a versão — quem já tem o launcher (em qualquer sistema) recebe o aviso e instala com um clique.

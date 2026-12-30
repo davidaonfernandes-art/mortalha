@@ -818,7 +818,24 @@ impl App {
 
         if modal_inventory {
             if pressed(Key::Escape) || pressed(Key::I) || pressed(Key::Tab) {
+                if let Some(g) = self.game.as_mut() {
+                    self.ui_state.return_held(g);
+                }
                 self.ui_state.inventory_open = false;
+            } else {
+                // teclas 1-0 escolhem o espaço do atalho mesmo com o inventário aberto
+                let digits = [
+                    Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5,
+                    Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0,
+                ];
+                for (i, k) in digits.iter().enumerate() {
+                    if pressed(*k) {
+                        if let Some(g) = self.game.as_mut() {
+                            g.selected = i;
+                            self.ui_state.hotbar_pulse = 0.0;
+                        }
+                    }
+                }
             }
             return;
         }

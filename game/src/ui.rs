@@ -30,6 +30,36 @@ pub struct UiState {
     pub seed_input: String,
     pub hotbar_pulse: f32,
     pub inventory_anim: f32,
+    /// Pilha "na mão" do cursor dentro do inventário.
+    pub held: Option<Stack>,
+    /// Slot de onde a pilha foi pega (para soltar ao arrastar e soltar).
+    pub inv_drag_from: Option<usize>,
+}
+
+impl UiState {
+    /// Devolve a pilha segurada ao inventário; se não couber, joga no chão.
+    pub fn return_held(&mut self, g: &mut Game) {
+        self.inv_drag_from = None;
+        let Some(st) = self.held.take() else {
+            return;
+        };
+        let left = g.inv.add(&g.data, &st.item, st.count);
+        if left > 0 {
+            let x = g.player.cx() + g.player.facing as f32 * 70.0;
+            let y = g.player.cy() - 10.0;
+            g.spawn_drop(&st.item, left, x, y);
+        }
+    }
+
+    /// Joga no chão a pilha segurada (soltar fora do painel do inventário).
+    pub fn drop_held(&mut self, g: &mut Game) {
+        self.inv_drag_from = None;
+        if let Some(st) = self.held.take() {
+            let x = g.player.cx() + g.player.facing as f32 * 70.0;
+            let y = g.player.cy() - 10.0;
+            g.spawn_drop(&st.item, st.count, x, y);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -715,15 +745,15 @@ pub fn draw_dialogue(ctx: &egui::Context, atlas: &Atlas, d: &Dialogue) -> bool {
 
 pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state: &mut UiState) -> bool {
     let mut close = false;
-    let mut swap_slot: Option<usize> = None;
-    let mut select_slot: Option<usize> = None;
     let mut clicked_recipe: Option<usize> = None;
+    let mut slot_rects: Vec<Rect> = vec![Rect::NOTHING; crate::inventory::SLOTS];
+    let holding = ui_state.held.is_some();
     let screen = ctx.screen_rect();
     dim_screen(ctx, 0.66, Color32::from_rgb(4, 3, 9));
     let panel_w = (screen.width() - 84.0).clamp(860.0, 1070.0);
     let list_h = (screen.height() - 280.0).clamp(220.0, 400.0);
 
-    egui::Area::new(egui::Id::new("inv_panel"))
+    let panel_rect = egui::Area::new(egui::Id::new("inv_panel"))
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .order(Order::Foreground)
         .show(ctx, |ui| {
@@ -745,7 +775,7 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                             if ui.add(btn).clicked() {
                                 close = true;
                             }
-                            ui.label(RichText::new("Clique num item da mochila para trocar com o espaço selecionado do atalho").font(f_medium(12.0)).color(FAINT));
+                            ui.label(RichText::new("Clique: pegar/soltar  ·  Direito: metade/1  ·  Arraste  ·  Shift: atalho ↔ mochila  ·  Fora: chão").font(f_medium(11.5)).color(FAINT));
                         });
                     });
                     ui.add_space(8.0);
@@ -765,23 +795,19 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                                     for col in 0..10usize {
                                         let i = row * 10 + col;
                                         let (r, resp) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
+                                        slot_rects[i] = r;
                                         let stack = g.inv.slots.get(i).and_then(|s| s.clone());
                                         let selected = g.selected == i;
                                         let number = if i < HOTBAR { Some(if i == 9 { 0 } else { i + 1 }) } else { None };
                                         draw_slot(ui.painter(), atlas, &g.data, r, stack.as_ref(), selected, resp.hovered(), number);
-                                        if i >= HOTBAR && resp.hovered() {
+                                        if i >= HOTBAR && resp.hovered() && !holding {
                                             ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.4, fill_alpha(GOLD_BRIGHT, 0.6)), egui::StrokeKind::Inside);
                                         }
-                                        if resp.clicked() {
-                                            if i < HOTBAR {
-                                                select_slot = Some(i);
-                                            } else {
-                                                swap_slot = Some(i);
-                                            }
-                                        }
                                         if let Some(st) = stack {
-                                            let item = st.item.clone();
-                                            resp.on_hover_ui(|ui| item_tooltip(ui, &g.data, &item));
+                                            if !holding {
+                                                let item = st.item.clone();
+                                                resp.on_hover_ui(|ui| item_tooltip(ui, &g.data, &item));
+                                            }
                                         }
                                     }
                                 });
@@ -938,24 +964,74 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                         });
                     });
                 });
-        });
+        })
+        .response
+        .rect;
 
-    if let Some(i) = select_slot {
-        if g.selected != i {
-            g.selected = i;
-            ui_state.hotbar_pulse = 0.0;
+    // ── movimentação livre dos itens (estilo Minecraft/Terraria) ───────────
+    let (pointer_pos, primary_pressed, primary_released, secondary_pressed, secondary_released, shift) = ctx.input(|i| {
+        (
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_released(),
+            i.pointer.secondary_pressed(),
+            i.pointer.secondary_released(),
+            i.modifiers.shift,
+        )
+    });
+    if let Some(pos) = pointer_pos {
+        let hovered_slot = slot_rects.iter().position(|r| r.contains(pos));
+        if primary_pressed || secondary_pressed {
+            let right = secondary_pressed && !primary_pressed;
+            if let Some(slot) = hovered_slot {
+                if ui_state.held.is_none() {
+                    g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, shift);
+                    ui_state.inv_drag_from = if ui_state.held.is_some() { Some(slot) } else { None };
+                } else {
+                    g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, false);
+                    ui_state.inv_drag_from = None;
+                }
+            } else if !panel_rect.contains(pos) && ui_state.held.is_some() {
+                ui_state.drop_held(g);
+            }
+        }
+        if primary_released || secondary_released {
+            if let Some(origin) = ui_state.inv_drag_from.take() {
+                let right = secondary_released && !primary_released;
+                if let Some(slot) = hovered_slot {
+                    if slot != origin && ui_state.held.is_some() {
+                        g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, false);
+                    }
+                } else if !panel_rect.contains(pos) && ui_state.held.is_some() {
+                    ui_state.drop_held(g);
+                }
+            }
         }
     }
-    if let Some(i) = swap_slot {
-        if i != g.selected && i < g.inv.slots.len() && g.selected < g.inv.slots.len() {
-            g.inv.slots.swap(i, g.selected);
-            ui_state.hotbar_pulse = 0.0;
+
+    // pilha segurada desenhada junto ao cursor
+    if let Some(st) = ui_state.held.clone() {
+        if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+            let p = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, egui::Id::new("held_item_layer")));
+            let r = Rect::from_min_size(pos + vec2(10.0, 10.0), vec2(42.0, 42.0));
+            paint_item(&p, atlas, &g.data, &st.item, r.shrink(3.0), Color32::WHITE);
+            if st.count > 1 {
+                let t = format!("{}", st.count);
+                let tp = pos2(r.right() - 3.0, r.bottom() - 1.0);
+                p.text(tp + vec2(1.0, 1.0), Align2::RIGHT_BOTTOM, &t, f_pixel(15.0), Color32::from_rgba_unmultiplied(0, 0, 0, 230));
+                p.text(tp, Align2::RIGHT_BOTTOM, &t, f_pixel(15.0), Color32::from_rgb(0xf4, 0xef, 0xe6));
+            }
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
         }
     }
+
     if let Some(idx) = clicked_recipe {
         if let Err(e) = g.craft(idx) {
             g.toast(e);
         }
+    }
+    if close {
+        ui_state.return_held(g);
     }
     close
 }
