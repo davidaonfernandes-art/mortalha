@@ -508,6 +508,7 @@ pub fn player_from_save(p: PlayerSave) -> Player {
         mining: None,
         mine_progress: 0.0,
         fall_peak: 0.0,
+        mine_anim_t: 0.0,
     }
 }
 

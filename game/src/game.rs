@@ -46,6 +46,8 @@ pub struct Player {
     pub mining: Option<(i32, i32)>,
     pub mine_progress: f32,
     pub fall_peak: f32,
+    /// Tempo (s) desde que começou a minerar; anima o braço/picareta.
+    pub mine_anim_t: f32,
 }
 
 impl Player {
@@ -209,6 +211,8 @@ pub struct Game {
     pub npc_check_t: f32,
     pub time_alive: f32,
     pub last_pick_toast: f32,
+    /// Baú que o jogador pediu para abrir com E (consumido pela interface).
+    pub pending_chest: Option<(i32, i32)>,
 }
 
 pub struct MoveResult {
@@ -249,6 +253,9 @@ pub fn move_body(
 ) -> MoveResult {
     let mut hit_x = false;
     let mut on_ground = false;
+    // móveis (bancada, fornalha, bigorna, baú) são atravessáveis na horizontal
+    // e só bloqueiam quando o corpo cai em cima deles (estilo plataforma do Terraria).
+    let blocks_x = |tx: i32, ty: i32| -> bool { world.solid_i(tx, ty) && !tile_def(world.tile_i(tx, ty)).platform };
 
     // eixo X
     x += vx * dt;
@@ -257,14 +264,14 @@ pub fn move_body(
         let y1 = ((y + h - 0.001) / TILE).floor() as i32;
         if vx > 0.0 {
             let tx = ((x + w) / TILE).floor() as i32;
-            if (y0..=y1).any(|ty| world.solid_i(tx, ty)) {
+            if (y0..=y1).any(|ty| blocks_x(tx, ty)) {
                 x = tx as f32 * TILE - w - 0.001;
                 vx = 0.0;
                 hit_x = true;
             }
         } else {
             let tx = (x / TILE).floor() as i32;
-            if (y0..=y1).any(|ty| world.solid_i(tx, ty)) {
+            if (y0..=y1).any(|ty| blocks_x(tx, ty)) {
                 x = (tx + 1) as f32 * TILE + 0.001;
                 vx = 0.0;
                 hit_x = true;
@@ -273,12 +280,23 @@ pub fn move_body(
     }
 
     // eixo Y
+    let old_bottom = y + h;
     y += vy * dt;
     let x0 = (x / TILE).floor() as i32;
     let x1 = ((x + w - 0.001) / TILE).floor() as i32;
     if vy > 0.0 {
         let ty = ((y + h) / TILE).floor() as i32;
-        if (x0..=x1).any(|tx| world.solid_i(tx, ty)) {
+        let blocks_fall = |tx: i32| -> bool {
+            if !world.solid_i(tx, ty) {
+                return false;
+            }
+            if tile_def(world.tile_i(tx, ty)).platform && old_bottom > ty as f32 * TILE + 0.05 {
+                // o corpo já estava dentro/abaixo do móvel: atravessa
+                return false;
+            }
+            true
+        };
+        if (x0..=x1).any(blocks_fall) {
             y = ty as f32 * TILE - h - 0.001;
             vy = 0.0;
             on_ground = true;
@@ -343,6 +361,7 @@ impl Game {
             mining: None,
             mine_progress: 0.0,
             fall_peak: 0.0,
+            mine_anim_t: 0.0,
         };
         let mut game = Game {
             data,
@@ -362,6 +381,7 @@ impl Game {
             npc_check_t: 0.5,
             time_alive: 0.0,
             last_pick_toast: -10.0,
+            pending_chest: None,
         };
         // Guia já mora na vila
         let guide_x = game.find_village_spot(-3.0);
@@ -683,6 +703,11 @@ impl Game {
                     self.player.mining = None;
                     self.player.mine_progress = 0.0;
                 }
+                if self.player.mining.is_some() {
+                    self.player.mine_anim_t += dt;
+                } else {
+                    self.player.mine_anim_t = 0.0;
+                }
             }
             "sword" => {
                 if c.primary && self.player.swing_t <= 0.0 {
@@ -811,6 +836,8 @@ impl Game {
                     self.give_or_drop(&st.item, st.count, cx, cy, true);
                 }
             }
+            // o próprio baú volta para o inventário (dá para guardar e recolocar)
+            self.give_or_drop("chest", 1, cx, cy, false);
         } else if !def.drop.is_empty() {
             self.give_or_drop(def.drop, 1, cx, cy, false);
         }
@@ -901,7 +928,7 @@ impl Game {
             return;
         }
         let tdef = tile_def(tile_id);
-        if tdef.solid {
+        if tdef.solid && !tdef.platform {
             // não pode colocar em cima do jogador nem de NPCs
             let rx = tx as f32 * TILE;
             let ry = ty as f32 * TILE;
@@ -920,6 +947,10 @@ impl Game {
         }
         if self.inv.remove(&def.id, 1) {
             self.world.set(tx as usize, ty as usize, tile_id);
+            if tile_id == CHEST {
+                // baú colocado pelo jogador começa vazio
+                self.world.chests.insert((tx, ty), Chest { items: Vec::new() });
+            }
             let col = crate::sprites::tile_particle_color(tile_id);
             let (cx, cy) = ((tx as f32 + 0.5) * TILE, (ty as f32 + 0.5) * TILE);
             self.burst(cx, cy, 4, col, 40.0);
@@ -1441,43 +1472,9 @@ impl Game {
             }
         }
         if let Some((tx, ty, _)) = best_chest {
-            self.loot_chest(tx, ty);
+            self.pending_chest = Some((tx, ty));
         }
         None
-    }
-
-    fn loot_chest(&mut self, tx: i32, ty: i32) {
-        let Some(chest) = self.world.chests.remove(&(tx, ty)) else {
-            self.toast("Baú vazio.");
-            return;
-        };
-        self.stats.chests_looted += 1;
-        let (cx, cy) = ((tx as f32 + 0.5) * TILE, (ty as f32 + 0.5) * TILE);
-        let mut got: Vec<(String, u32)> = Vec::new();
-        for st in chest.items {
-            let left = self.inv.add(&self.data, &st.item, st.count);
-            if left > 0 {
-                self.spawn_drop(&st.item, left, cx, cy);
-                self.toast("Inventário cheio!");
-            }
-            let took = st.count - left;
-            if took > 0 {
-                got.push((st.item.clone(), took));
-            }
-        }
-        if got.is_empty() {
-            self.toast("Baú vazio.");
-            return;
-        }
-        let names: Vec<String> = got
-            .iter()
-            .map(|(it, n)| {
-                let name = self.data.item(it).map(|d| d.name.clone()).unwrap_or_else(|| it.clone());
-                format!("{name} x{n}")
-            })
-            .collect();
-        let msg = format!("Baú: {}", names.join(", "));
-        self.toast(msg);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1963,6 +1960,123 @@ mod tests {
         g.npc_check_t = 0.0;
         g.update(1.0 / 60.0, &Controls::default());
         assert!(g.npcs.iter().any(|n| n.id == "cleric"));
+    }
+
+    /// Cava um corredor reto em (x0..x0+largura, fy-5..=fy) com piso sólido em fy.
+    fn carve_floor(g: &mut Game, x0: usize, largura: usize, fy: usize) {
+        for x in x0..x0 + largura {
+            for y in fy - 5..fy {
+                g.world.set(x, y, AIR);
+            }
+            g.world.set(x, fy, STONE);
+            for y in fy + 1..=fy + 3 {
+                g.world.set(x, y, STONE);
+            }
+        }
+    }
+
+    #[test]
+    fn moveis_sao_atravessaveis_e_da_para_subir_em_cima() {
+        let mut g = new_game(4242);
+        let (x0, fy) = (60usize, 200usize);
+        carve_floor(&mut g, x0, 30, fy);
+        // bancada e baú no piso do corredor
+        let (wx, cx_chest) = (x0 + 8, x0 + 10);
+        g.world.set(wx, fy - 1, WORKBENCH);
+        g.world.set(cx_chest, fy - 1, CHEST);
+        let floor_y = fy as f32 * TILE;
+        let dt = 1.0 / 60.0;
+
+        // 1) anda na horizontal através dos móveis sem bater
+        let mut x = (x0 + 4) as f32 * TILE;
+        let y = floor_y - PH;
+        let mut hit = false;
+        for _ in 0..60 {
+            let r = move_body(&g.world, x, y, PW, PH, 135.0, 0.0, dt);
+            x = r.x;
+            hit |= r.hit_x;
+            assert!(r.on_ground);
+        }
+        assert!(!hit, "não deveria colidir com móveis na horizontal");
+        assert!(x > (cx_chest as f32 + 1.5) * TILE, "atravessou bancada e baú: x={}", x / TILE);
+
+        // 2) caindo de cima, para em cima do móvel (topo em (fy-1)*TILE)
+        for &tx in &[wx, cx_chest] {
+            let mut x = tx as f32 * TILE + (TILE - PW) * 0.5;
+            let mut y = (fy - 5) as f32 * TILE;
+            let mut vy = 0.0;
+            for _ in 0..90 {
+                vy = (vy + 900.0 * dt).min(720.0);
+                let r = move_body(&g.world, x, y, PW, PH, 0.0, vy, dt);
+                x = r.x;
+                y = r.y;
+                vy = r.vy;
+            }
+            let top = (fy - 1) as f32 * TILE;
+            assert!(y + PH <= top + 0.2, "deveria parar em cima do móvel: bottom={} topo={top}", y + PH);
+            assert!((y + PH - top).abs() < 0.2, "em pé sobre o móvel: bottom={} topo={top}", y + PH);
+        }
+
+        // 3) pula de baixo para cima através de um móvel no ar (sem parar nele)
+        g.world.set(wx, fy - 3, WORKBENCH);
+        let mut x = wx as f32 * TILE + 0.5;
+        let mut y = floor_y - PH;
+        for i in 0..12 {
+            let r = move_body(&g.world, x, y, PW, PH, 0.0, -300.0, dt);
+            x = r.x;
+            y = r.y;
+            assert!(r.vy < 0.0, "quadro {i}: subir através do móvel não pode colidir (y={y})");
+        }
+        assert!(y + PH < (fy - 3) as f32 * TILE - 0.5, "deveria ter passado por cima do móvel no ar: bottom={}", y + PH);
+
+        // 4) blocos comuns continuam sólidos na horizontal
+        g.world.set(x0 + 14, fy - 1, STONE);
+        let r = move_body(&g.world, (x0 + 12) as f32 * TILE, floor_y - PH, PW, PH, 135.0, 0.0, 0.1);
+        assert!(r.hit_x && r.vx == 0.0, "pedra continua bloqueando");
+        assert!(r.x + PW <= (x0 + 14) as f32 * TILE + 0.01, "parou antes da pedra: x={}", r.x);
+    }
+
+    #[test]
+    fn bau_craftavel_guarda_itens_e_volta_ao_quebrar() {
+        let mut g = new_game(77);
+        let recipe = g.data.recipes.iter().find(|r| r.out == "chest").expect("receita de baú").clone();
+        assert_eq!(recipe.station.as_deref(), Some("workbench"));
+        assert!(recipe.needs.iter().any(|n| n.item == "planks") && recipe.needs.iter().any(|n| n.item == "iron_bar"));
+
+        let (x0, fy) = (60usize, 200usize);
+        carve_floor(&mut g, x0, 12, fy);
+        let tx = (x0 + 5) as i32;
+        let ty = (fy - 1) as i32;
+        // jogador ao lado, longe dos NPCs da vila
+        g.player.x = (x0 + 3) as f32 * TILE;
+        g.player.y = (fy - 3) as f32 * TILE;
+        g.player.vx = 0.0;
+        g.player.vy = 0.0;
+        g.npcs.clear();
+
+        g.inv.slots = vec![None; crate::inventory::SLOTS];
+        g.inv.add(&g.data, "chest", 1);
+        let def = g.data.item("chest").cloned().unwrap();
+        g.try_place((tx as f32 + 0.5) * TILE, (ty as f32 + 0.5) * TILE, &def);
+        assert_eq!(g.world.tile_i(tx, ty), CHEST, "baú colocado");
+        assert_eq!(g.inv.count("chest"), 0);
+        let chest = g.world.chests.get(&(tx, ty)).expect("baú registrado no mundo");
+        assert!(chest.items.is_empty(), "baú novo começa vazio");
+
+        // guarda madeira dentro do baú e interage (E) perto dele
+        g.world.chests.get_mut(&(tx, ty)).unwrap().items.push(Stack::new("wood", 5));
+        g.player.x = tx as f32 * TILE;
+        g.player.y = (ty - 1) as f32 * TILE;
+        assert_eq!(g.interact(), None);
+        assert_eq!(g.pending_chest, Some((tx, ty)), "E perto do baú pede para abrir");
+
+        // quebrar o baú devolve o item baú e o conteúdo
+        g.break_tile(tx, ty);
+        assert_eq!(g.world.tile_i(tx, ty), AIR);
+        assert!(!g.world.chests.contains_key(&(tx, ty)));
+        assert_eq!(g.inv.count("chest"), 1, "baú volta para o inventário");
+        let wood = g.inv.count("wood") + g.drops.iter().filter(|d| d.item == "wood").map(|d| d.count).sum::<u32>();
+        assert_eq!(wood, 5, "conteúdo do baú é preservado");
     }
 
     #[test]

@@ -662,28 +662,215 @@ fn humanoid_pal(hair: [u8; 4], hair_hi: [u8; 4], skin: [u8; 4], shirt: [u8; 4], 
     ]
 }
 
-/// Quadro do jogador: 0 parado, 1/2 andando, 3 pulando.
+// Jogador: esqueleto encapuzado (capuz roxo, rosto de osso, olhos vermelhos),
+// baseado na arte de referência do ícone. 12 quadros: parado (2, com piscada),
+// andando (4), pulando, caindo, atacando com espada (2) e minerando (2).
+// O desenho é sempre voltado para a direita; o render espelha para a esquerda.
+
+const SKEL_HEAD: [&str; 11] = [
+    "......hhhh......",
+    "....hhHHHHhh....",
+    "...hHHHHHHhhhh..",
+    "..hhHHhhhhhhhh..",
+    "..hhsssssssshh..",
+    "..hssssssssssh..",
+    "..hseessssessh..",
+    "..hserSsssResh..",
+    "..hSssseesssSh..",
+    "...hsssssssshh..",
+    "...hdhSSSSHdh...",
+];
+const SKEL_TORSO: [&str; 7] = [
+    "..dccCCCCCCccd..",
+    ".dcccCccccCcccd.",
+    ".cCccCccccCccCc.",
+    ".cCccCccccCccCc.",
+    ".ccccCccccCcccc.",
+    ".dccccCccCccccd.",
+    "..dcccbggbcccd..",
+];
+const SKEL_LEGS_IDLE: [&str; 7] = [
+    "..dccccccccccd..",
+    "..dcccb..bcccd..",
+    "..dcccb..bcccd..",
+    "..dcccb..bcccd..",
+    "...bbb....bbb...",
+    "...oooo..oooo...",
+    "..ooooo..ooooo..",
+];
+const SKEL_LEGS_WALK_A: [&str; 7] = [
+    "..dccccccccccd..",
+    "..dcccb..bcccd..",
+    ".dcccb....bcccd.",
+    ".dccb......bccd.",
+    ".bbb........bbb.",
+    ".oooo......ooo..",
+    ".ooo.......oo...",
+];
+const SKEL_LEGS_WALK_B: [&str; 7] = [
+    "..dccccccccccd..",
+    "..dcccb..bcccd..",
+    "..dcccb..bcccd..",
+    ".dcccb....bcccd.",
+    ".bbb......bbbb..",
+    ".oooo....oooo...",
+    ".oooo.....ooo...",
+];
+const SKEL_LEGS_WALK_C: [&str; 7] = [
+    "..dccccccccccd..",
+    "..dcccb..bcccd..",
+    ".dcccb....bcccd.",
+    ".dccb......bccd.",
+    ".bbb........bbb.",
+    "..ooo......oooo.",
+    "..oo.......ooo..",
+];
+const SKEL_LEGS_WALK_D: [&str; 7] = [
+    "..dccccccccccd..",
+    "..dcccb..bcccd..",
+    "..dcccb..bcccd..",
+    ".dcccb....bcccd.",
+    "..bbbb....bbb...",
+    "...oooo..oooo...",
+    "...ooo...oooo...",
+];
+const SKEL_LEGS_JUMP: [&str; 7] = [
+    "..dccccccccccd..",
+    ".dccccb..bccccd.",
+    ".dcccb....bcccd.",
+    ".dccb......bccd.",
+    "..bbb......bbb..",
+    "..oooo....oooo..",
+    "..ooo......ooo..",
+];
+const SKEL_LEGS_FALL: [&str; 7] = [
+    "..dccccccccccd..",
+    ".dccccb..bccccd.",
+    ".dcccb....bcccd.",
+    ".dccb......bccd.",
+    ".bbb........bbb.",
+    ".oooo......oooo.",
+    ".ooo........ooo.",
+];
+const SKEL_LEGS_STANCE: [&str; 7] = [
+    "..dccccccccccd..",
+    "..dcccb..bcccd..",
+    ".dcccb....bcccd.",
+    ".dccb......bccd.",
+    "bbbb........bbbb",
+    "oooo........oooo",
+    "ooo..........ooo",
+];
+const SKEL_LEGS_LUNGE: [&str; 7] = [
+    "..dccccccccccd..",
+    "..dcccb..bcccd..",
+    ".dcccb....bcccd.",
+    ".dccb......bccd.",
+    ".bbbb......bbbb.",
+    ".oooo......oooo.",
+    ".ooo........ooo.",
+];
+
+const SKEL_PAL: [(char, [u8; 4]); 13] = [
+    ('h', op(0x452a63)),
+    ('H', op(0x6d4a9a)),
+    ('d', op(0x2d1a42)),
+    ('s', op(0xeae0cd)),
+    ('S', op(0xc6b69c)),
+    ('e', op(0x150e1b)),
+    ('r', op(0xff4c3a)),
+    ('R', op(0xff9a7a)),
+    ('c', op(0x3b2455)),
+    ('C', op(0x55367c)),
+    ('b', op(0x27163a)),
+    ('g', op(0xc9a14a)),
+    ('o', op(0x1b1126)),
+];
+
+/// Chaves do atlas para os quadros do jogador (índice = quadro em `player_sprite`).
+pub const PLAYER_KEYS: [&str; 12] = [
+    "player:idle0",
+    "player:idle1",
+    "player:walk0",
+    "player:walk1",
+    "player:walk2",
+    "player:walk3",
+    "player:jump",
+    "player:fall",
+    "player:attack0",
+    "player:attack1",
+    "player:mine0",
+    "player:mine1",
+];
+
+fn skel_blit(s: &mut Sprite, rows: &[&str], oy: i32, dx: i32, pal: &[(char, [u8; 4])]) {
+    for (y, row) in rows.iter().enumerate() {
+        for (x, ch) in row.chars().enumerate() {
+            if let Some(&(_, col)) = pal.iter().find(|(c, _)| *c == ch) {
+                s.set(x as i32 + dx, y as i32 + oy, col);
+            }
+        }
+    }
+}
+
+fn skeleton_sprite(torso: &[&str; 7], legs: &[&str; 7], dx_head: i32, dx_torso: i32, arm: &[(i32, i32, char)], blink: bool) -> Sprite {
+    let mut s = Sprite::new(16, 25);
+    let pal: Vec<(char, [u8; 4])> = SKEL_PAL
+        .iter()
+        .map(|&(c, col)| {
+            if blink {
+                match c {
+                    'r' => (c, op(0x150e1b)),
+                    'R' => (c, op(0xc6b69c)),
+                    _ => (c, col),
+                }
+            } else {
+                (c, col)
+            }
+        })
+        .collect();
+    skel_blit(&mut s, &SKEL_HEAD, 0, dx_head, &pal);
+    skel_blit(&mut s, torso, 11, dx_torso, &pal);
+    skel_blit(&mut s, legs, 18, 0, &pal);
+    for &(x, y, ch) in arm {
+        if let Some(&(_, col)) = pal.iter().find(|(c, _)| *c == ch) {
+            s.set(x, y, col);
+        }
+    }
+    s
+}
+
+/// Quadro do jogador: 0/1 parado (piscada), 2-5 andando, 6 pulando, 7 caindo,
+/// 8/9 ataque de espada, 10/11 mineração com picareta.
 pub fn player_sprite(frame: usize) -> Sprite {
-    let legs: &[&str; 8] = match frame {
-        1 => &LEGS_WALK_A,
-        2 => &LEGS_WALK_B,
-        3 => &LEGS_JUMP,
-        _ => &LEGS_IDLE,
-    };
-    let rows: Vec<&str> = BODY_TOP.iter().chain(legs.iter()).copied().collect();
-    let pal = humanoid_pal(
-        op(0x4a2f22),
-        op(0x6e4a33),
-        op(0xe8b58a),
-        op(0x2f7f8a),
-        op(0x49a0ad),
-        op(0x235e68),
-        op(0x3a3f5c),
-        op(0x4a5074),
-        op(0x2b211c),
-        op(0x6b4a2a),
-    );
-    Sprite::from_ascii(&rows, &pal)
+    let arm_down: &[(i32, i32, char)] = &[(14, 15, 's'), (14, 16, 's')];
+    let arm_jump: &[(i32, i32, char)] = &[(14, 14, 's'), (14, 15, 's')];
+    let arm_up: &[(i32, i32, char)] = &[
+        (13, 14, 'C'), (14, 13, 'c'), (14, 12, 'C'), (15, 12, 'c'), (15, 11, 's'), (14, 11, 's'),
+    ];
+    let arm_fwd: &[(i32, i32, char)] = &[
+        (13, 13, 'C'), (14, 13, 'c'), (14, 14, 'C'), (15, 13, 's'), (15, 14, 's'), (15, 12, 's'),
+    ];
+    let arm_high: &[(i32, i32, char)] = &[
+        (13, 14, 'C'), (14, 13, 'c'), (14, 12, 'C'), (15, 11, 'c'), (15, 10, 's'), (14, 10, 's'), (15, 9, 's'),
+    ];
+    let arm_strike: &[(i32, i32, char)] = &[
+        (13, 14, 'C'), (14, 14, 'c'), (15, 14, 'c'), (15, 15, 'c'), (15, 16, 's'), (15, 17, 's'), (14, 16, 's'),
+    ];
+    match frame {
+        0 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_IDLE, 0, 0, arm_down, false),
+        1 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_IDLE, 0, 0, &[(14, 15, 's'), (14, 16, 'S')], true),
+        2 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_WALK_A, 0, 0, arm_down, false),
+        3 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_WALK_B, 0, 0, arm_down, false),
+        4 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_WALK_C, 0, 0, arm_down, false),
+        5 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_WALK_D, 0, 0, arm_down, false),
+        6 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_JUMP, 0, 0, arm_jump, false),
+        7 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_FALL, 0, 0, arm_jump, false),
+        8 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_STANCE, -1, -1, arm_up, false),
+        9 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_LUNGE, 1, 1, arm_fwd, false),
+        10 => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_STANCE, 0, -1, arm_high, false),
+        _ => skeleton_sprite(&SKEL_TORSO, &SKEL_LEGS_LUNGE, 1, 1, arm_strike, false),
+    }
 }
 
 fn guide_sprite() -> Sprite {
@@ -1296,8 +1483,8 @@ pub fn sprite_list() -> Vec<(String, Sprite)> {
             list.push((format!("tile:{t}"), tile_sprite(t, 0)));
         }
     }
-    for f in 0..4usize {
-        list.push((format!("player:{f}"), player_sprite(f)));
+    for (i, k) in PLAYER_KEYS.iter().enumerate() {
+        list.push((k.to_string(), player_sprite(i)));
     }
     list.push(("npc:guide".into(), guide_sprite()));
     list.push(("npc:merchant".into(), merchant_sprite()));
@@ -1456,12 +1643,19 @@ mod tests {
                 assert_eq!((s.w, s.h), (16, 16), "{n}");
             }
         }
-        for t in 0..4 {
-            let n = format!("player:{t}");
-            let s = map.get(n.as_str()).unwrap();
+        for n in PLAYER_KEYS {
+            let s = map.get(n).unwrap_or_else(|| panic!("faltou {n}"));
             assert_eq!((s.w, s.h), (16, 25), "{n}");
             let opaque = s.px.iter().filter(|p| p[3] > 0).count();
             assert!(opaque > 120, "{n} tem poucos pixels: {opaque}");
+        }
+        // todos os quadros precisam ser diferentes entre si (exceto par caindo/pulando
+        // não: até esses diferem pelas pernas)
+        let frames: Vec<Vec<[u8; 4]>> = PLAYER_KEYS.iter().map(|n| map[*n].px.clone()).collect();
+        for a in 0..frames.len() {
+            for b in a + 1..frames.len() {
+                assert_ne!(frames[a], frames[b], "quadros {} e {} iguais", PLAYER_KEYS[a], PLAYER_KEYS[b]);
+            }
         }
         let d = Data::load().unwrap();
         for it in &d.items {
@@ -1474,7 +1668,7 @@ mod tests {
             assert!(opaque > 40, "{n} tem poucos pixels: {opaque}");
         }
         // personagens com 16 colunas
-        for n in ["player:0", "npc:guide", "npc:merchant", "npc:blacksmith", "npc:cleric", "enemy:slime", "enemy:zombie"] {
+        for n in ["player:idle0", "npc:guide", "npc:merchant", "npc:blacksmith", "npc:cleric", "enemy:slime", "enemy:zombie"] {
             assert_eq!(map[n].w, 16, "{n}");
         }
         assert_eq!(map["npc:merchant"].h, 25, "mercador com 25 linhas");
@@ -1486,6 +1680,17 @@ mod tests {
         for (label, rows) in [
             ("player", BODY_TOP.iter().chain(LEGS_IDLE.iter()).copied().collect::<Vec<_>>()),
             ("walkA", LEGS_WALK_A.to_vec()),
+            ("skel_head", SKEL_HEAD.to_vec()),
+            ("skel_torso", SKEL_TORSO.to_vec()),
+            ("skel_idle", SKEL_LEGS_IDLE.to_vec()),
+            ("skel_walkA", SKEL_LEGS_WALK_A.to_vec()),
+            ("skel_walkB", SKEL_LEGS_WALK_B.to_vec()),
+            ("skel_walkC", SKEL_LEGS_WALK_C.to_vec()),
+            ("skel_walkD", SKEL_LEGS_WALK_D.to_vec()),
+            ("skel_jump", SKEL_LEGS_JUMP.to_vec()),
+            ("skel_fall", SKEL_LEGS_FALL.to_vec()),
+            ("skel_stance", SKEL_LEGS_STANCE.to_vec()),
+            ("skel_lunge", SKEL_LEGS_LUNGE.to_vec()),
         ] {
             for (i, r) in rows.iter().enumerate() {
                 assert_eq!(r.chars().count(), 16, "{label} linha {i}: {r:?}");

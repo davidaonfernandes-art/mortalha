@@ -433,20 +433,25 @@ pub fn draw_world(
     // jogador
     let p = &g.player;
     if !p.dead {
-        let frame = if !p.on_ground {
-            3
+        // quadro conforme a ação: parado (piscando), andando (4), pulando,
+        // caindo, ataque de espada (2) ou mineração com picareta (2)
+        let frame_idx: usize = if p.swing_t > 0.0 {
+            let prog = 1.0 - (p.swing_t / crate::game::SWING_TIME).clamp(0.0, 1.0);
+            if prog < 0.45 { 8 } else { 9 }
+        } else if p.mining.is_some() {
+            if ((p.mine_anim_t * 8.0) as i32) % 2 == 0 { 10 } else { 11 }
+        } else if !p.on_ground {
+            if p.vy < 0.0 { 6 } else { 7 }
         } else if p.vx.abs() > 18.0 {
-            if ((p.anim * 9.0) as i32) % 2 == 0 {
-                1
-            } else {
-                2
-            }
-        } else {
+            2 + ((p.anim * 9.0) as i32).rem_euclid(4) as usize
+        } else if ((t * 1.4) as i32) % 2 == 0 {
             0
+        } else {
+            1
         };
-        let key = format!("player:{frame}");
-        let uv = atlas.get(&key);
-        let (sw, sh) = atlas.size_of(&key);
+        let key = crate::sprites::PLAYER_KEYS[frame_idx];
+        let uv = atlas.get(key);
+        let (sw, sh) = atlas.size_of(key);
         let feet = cam.to_screen(rect, p.cx(), p.feet());
         let r = Rect::from_min_size(pos2(feet.x - sw * scale * 0.5, feet.y - sh * scale), egui::vec2(sw * scale, sh * scale));
         let mut tint = Color32::WHITE;
@@ -470,6 +475,16 @@ pub fn draw_world(
                 let radius = 13.0 * scale;
                 let center = pos2(shoulder.x + angle.cos() * radius, shoulder.y + angle.sin() * radius);
                 quad_rot(painter, atlas.tex_id(), uv2.rect(), center, egui::vec2(15.0 * scale, 15.0 * scale), angle, tint2);
+            } else if p.mining.is_some() {
+                // golpe da picareta acompanha o braço levantado/descendo
+                let phase = ((p.mine_anim_t * 8.0) as i32) % 2;
+                let facing = p.facing as f32;
+                let local = if phase == 0 { -1.75 } else { 0.55 };
+                let angle = if facing >= 0.0 { local } else { std::f32::consts::PI - local };
+                let shoulder = cam.to_screen(rect, p.cx(), p.cy() - 1.0);
+                let radius = 13.5 * scale;
+                let center = pos2(shoulder.x + angle.cos() * radius, shoulder.y + angle.sin() * radius);
+                quad_rot(painter, atlas.tex_id(), uv2.rect(), center, egui::vec2(17.0 * scale, 17.0 * scale), angle, tint2);
             } else {
                 let c = cam.to_screen(rect, p.cx() + p.facing as f32 * 8.5, p.feet() - 12.0);
                 let size = 11.0 * scale;

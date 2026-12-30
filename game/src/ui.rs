@@ -22,6 +22,16 @@ pub struct Dialogue {
     pub char_t: f32,
 }
 
+pub const CHEST_SLOTS: usize = 20;
+
+/// Baú aberto: posição no mundo e os 20 espaços (sincronizados com `World::chests`).
+#[derive(Clone, Debug)]
+pub struct ChestUi {
+    pub tx: i32,
+    pub ty: i32,
+    pub slots: Vec<Option<Stack>>,
+}
+
 #[derive(Default)]
 pub struct UiState {
     pub inventory_open: bool,
@@ -34,6 +44,8 @@ pub struct UiState {
     pub held: Option<Stack>,
     /// Slot de onde a pilha foi pega (para soltar ao arrastar e soltar).
     pub inv_drag_from: Option<usize>,
+    /// Baú aberto para guardar/pegar itens (tecla E perto de um baú).
+    pub chest: Option<ChestUi>,
 }
 
 impl UiState {
@@ -59,6 +71,24 @@ impl UiState {
             let y = g.player.cy() - 10.0;
             g.spawn_drop(&st.item, st.count, x, y);
         }
+    }
+
+    /// Abre o baú em (tx, ty) para guardar/pegar itens.
+    pub fn open_chest(&mut self, g: &mut Game, tx: i32, ty: i32) {
+        self.return_held(g);
+        let items = g.world.chests.get(&(tx, ty)).map(|c| c.items.clone()).unwrap_or_default();
+        let mut slots = vec![None; CHEST_SLOTS];
+        for (i, st) in items.into_iter().take(CHEST_SLOTS).enumerate() {
+            slots[i] = Some(st);
+        }
+        self.inv_drag_from = None;
+        self.chest = Some(ChestUi { tx, ty, slots });
+    }
+
+    /// Fecha o baú e devolve o item que estava na mão.
+    pub fn close_chest(&mut self, g: &mut Game) {
+        self.chest = None;
+        self.return_held(g);
     }
 }
 
@@ -1036,6 +1066,225 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
     close
 }
 
+// Baú ---------------------------------------------------------------------------
+
+/// Painel do baú: 20 espaços do baú + os 40 do inventário, com a mesma
+/// movimentação livre (clique, arraste, botão direito, shift). Devolve true
+/// quando o jogador pediu para fechar.
+pub fn draw_chest(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state: &mut UiState) -> bool {
+    let mut close = false;
+    let mut take_all = false;
+    let Some(chest0) = ui_state.chest.clone() else {
+        return false;
+    };
+    let holding = ui_state.held.is_some();
+    let screen = ctx.screen_rect();
+    dim_screen(ctx, 0.66, Color32::from_rgb(4, 3, 9));
+    let slot = 46.0;
+    let sgap = 6.0;
+    let grid_w = 10.0 * slot + 9.0 * sgap;
+    let panel_w = grid_w + 44.0;
+    let total = crate::inventory::SLOTS + CHEST_SLOTS;
+    let mut inv_view = crate::inventory::Inventory {
+        slots: Vec::with_capacity(total),
+    };
+    inv_view.slots.extend(g.inv.slots.iter().cloned());
+    inv_view.slots.extend(chest0.slots.iter().cloned());
+    let mut slot_rects: Vec<Rect> = vec![Rect::NOTHING; total];
+
+    let panel_rect = egui::Area::new(egui::Id::new("chest_panel"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(0x12, 0x0f, 0x1b, 248))
+                .stroke(Stroke::new(1.2, fill_alpha(GOLD, 0.45)))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(panel_w);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Baú").font(f_title(25.0)).color(GOLD_BRIGHT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn = egui::Button::new(RichText::new("Fechar (Esc)").font(f_pixel(16.0)).color(MUTED))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(panel_border(0.2))
+                                .corner_radius(CornerRadius::same(6));
+                            if ui.add(btn).clicked() {
+                                close = true;
+                            }
+                            let all = egui::Button::new(RichText::new("Pegar tudo").font(f_pixel(16.0)).color(GOLD_BRIGHT))
+                                .fill(Color32::from_rgb(0x26, 0x1e, 0x38))
+                                .stroke(panel_border(0.35))
+                                .corner_radius(CornerRadius::same(6));
+                            if ui.add(all).clicked() {
+                                take_all = true;
+                            }
+                        });
+                    });
+                    ui.label(RichText::new("Clique/arraste para mover  ·  Direito: metade/1  ·  Shift: move para o atalho").font(f_medium(11.5)).color(FAINT));
+                    ui.add_space(8.0);
+
+                    // grade do baú (2 linhas de 10)
+                    for row in 0..2usize {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = sgap;
+                            for col in 0..10usize {
+                                let local = row * 10 + col;
+                                let i = crate::inventory::SLOTS + local;
+                                let (r, resp) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
+                                slot_rects[i] = r;
+                                let stack = inv_view.slots.get(i).and_then(|s| s.clone());
+                                draw_slot(ui.painter(), atlas, &g.data, r, stack.as_ref(), false, resp.hovered(), None);
+                                if resp.hovered() && !holding {
+                                    ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.4, fill_alpha(GOLD_BRIGHT, 0.6)), egui::StrokeKind::Inside);
+                                }
+                                if let Some(st) = stack {
+                                    if !holding {
+                                        let item = st.item.clone();
+                                        resp.on_hover_ui(|ui| item_tooltip(ui, &g.data, &item));
+                                    }
+                                }
+                            }
+                        });
+                        ui.add_space(sgap);
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Seu inventário").font(f_semi(14.0)).color(MUTED));
+                    ui.add_space(4.0);
+                    // inventário (4 linhas de 10: atalho + mochila)
+                    for row in 0..4usize {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = sgap;
+                            for col in 0..10usize {
+                                let i = row * 10 + col;
+                                let (r, resp) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
+                                slot_rects[i] = r;
+                                let stack = inv_view.slots.get(i).and_then(|s| s.clone());
+                                let selected = g.selected == i;
+                                let number = if i < HOTBAR { Some(if i == 9 { 0 } else { i + 1 }) } else { None };
+                                draw_slot(ui.painter(), atlas, &g.data, r, stack.as_ref(), selected, resp.hovered(), number);
+                                if i >= HOTBAR && resp.hovered() && !holding {
+                                    ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.4, fill_alpha(GOLD_BRIGHT, 0.6)), egui::StrokeKind::Inside);
+                                }
+                                if let Some(st) = stack {
+                                    if !holding {
+                                        let item = st.item.clone();
+                                        resp.on_hover_ui(|ui| item_tooltip(ui, &g.data, &item));
+                                    }
+                                }
+                            }
+                        });
+                        ui.add_space(sgap);
+                    }
+                });
+        })
+        .response
+        .rect;
+
+    // ── movimentação livre dos itens (inventário + baú no mesmo espaço) ────
+    let (pointer_pos, primary_pressed, primary_released, secondary_pressed, secondary_released, shift) = ctx.input(|i| {
+        (
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_released(),
+            i.pointer.secondary_pressed(),
+            i.pointer.secondary_released(),
+            i.modifiers.shift,
+        )
+    });
+    if let Some(pos) = pointer_pos {
+        let hovered_slot = slot_rects.iter().position(|r| r.contains(pos));
+        if primary_pressed || secondary_pressed {
+            let right = secondary_pressed && !primary_pressed;
+            if let Some(slot) = hovered_slot {
+                if ui_state.held.is_none() {
+                    inv_view.interact_slot(&g.data, &mut ui_state.held, slot, right, shift);
+                    ui_state.inv_drag_from = if ui_state.held.is_some() { Some(slot) } else { None };
+                } else {
+                    inv_view.interact_slot(&g.data, &mut ui_state.held, slot, right, false);
+                    ui_state.inv_drag_from = None;
+                }
+            } else if !panel_rect.contains(pos) && ui_state.held.is_some() {
+                ui_state.drop_held(g);
+            }
+        }
+        if primary_released || secondary_released {
+            if let Some(origin) = ui_state.inv_drag_from.take() {
+                let right = secondary_released && !primary_released;
+                if let Some(slot) = hovered_slot {
+                    if slot != origin && ui_state.held.is_some() {
+                        inv_view.interact_slot(&g.data, &mut ui_state.held, slot, right, false);
+                    }
+                } else if !panel_rect.contains(pos) && ui_state.held.is_some() {
+                    ui_state.drop_held(g);
+                }
+            }
+        }
+    }
+
+    // "Pegar tudo": passa o que couber do baú para o inventário
+    if take_all {
+        for ci in 0..CHEST_SLOTS {
+            let Some(st) = inv_view.slots[crate::inventory::SLOTS + ci].clone() else {
+                continue;
+            };
+            let max = g.inv.max_stack(&g.data, &st.item);
+            let mut left = st.count;
+            for s in inv_view.slots[..crate::inventory::SLOTS].iter_mut().flatten() {
+                if s.item == st.item && s.count < max && left > 0 {
+                    let take = (max - s.count).min(left);
+                    s.count += take;
+                    left -= take;
+                }
+            }
+            for idx in 0..crate::inventory::SLOTS {
+                if left == 0 {
+                    break;
+                }
+                if inv_view.slots[idx].is_none() {
+                    let take = max.min(left);
+                    inv_view.slots[idx] = Some(Stack::new(&st.item, take));
+                    left -= take;
+                }
+            }
+            let chest_idx = crate::inventory::SLOTS + ci;
+            inv_view.slots[chest_idx] = if left == 0 { None } else { Some(Stack::new(&st.item, left)) };
+        }
+    }
+
+    // pilha segurada junto ao cursor
+    if let Some(st) = ui_state.held.clone() {
+        if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+            let p = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, egui::Id::new("held_item_layer")));
+            let r = Rect::from_min_size(pos + vec2(10.0, 10.0), vec2(42.0, 42.0));
+            paint_item(&p, atlas, &g.data, &st.item, r.shrink(3.0), Color32::WHITE);
+            if st.count > 1 {
+                let t = format!("{}", st.count);
+                let tp = pos2(r.right() - 3.0, r.bottom() - 1.0);
+                p.text(tp + vec2(1.0, 1.0), Align2::RIGHT_BOTTOM, &t, f_pixel(15.0), Color32::from_rgba_unmultiplied(0, 0, 0, 230));
+                p.text(tp, Align2::RIGHT_BOTTOM, &t, f_pixel(15.0), Color32::from_rgb(0xf4, 0xef, 0xe6));
+            }
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+        }
+    }
+
+    // grava de volta no inventário e no baú do mundo
+    g.inv.slots = inv_view.slots[..crate::inventory::SLOTS].to_vec();
+    let chest_slots: Vec<Option<Stack>> = inv_view.slots[crate::inventory::SLOTS..].to_vec();
+    let chest_pos = (chest0.tx, chest0.ty);
+    if let Some(c) = ui_state.chest.as_mut() {
+        c.slots = chest_slots.clone();
+    }
+    if let Some(world_chest) = g.world.chests.get_mut(&chest_pos) {
+        world_chest.items = chest_slots.into_iter().flatten().collect();
+    }
+    if close {
+        ui_state.close_chest(g);
+    }
+    close
+}
+
 // Pausa e morte ------------------------------------------------------------------
 
 pub fn draw_pause(ctx: &egui::Context, g: &Game) -> PauseAction {
@@ -1125,4 +1374,34 @@ pub fn draw_death(ctx: &egui::Context, g: &Game, t: f32) {
                 ui.label(RichText::new("Seus itens continuam com você. Cuidado com a lava e com o Inferno.").font(f_text(13.5)).color(MUTED));
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abrir_bau_carrega_itens_e_fechar_devolve_a_mao() {
+        let mut g = Game::new(5);
+        g.world.chests.insert(
+            (2, 2),
+            crate::world::Chest {
+                items: vec![Stack::new("wood", 10), Stack::new("torch", 4)],
+            },
+        );
+        let mut st = UiState::default();
+        st.open_chest(&mut g, 2, 2);
+        {
+            let c = st.chest.as_ref().expect("baú aberto");
+            assert_eq!(c.slots.len(), CHEST_SLOTS);
+            assert_eq!(c.slots[0], Some(Stack::new("wood", 10)));
+            assert_eq!(c.slots[1], Some(Stack::new("torch", 4)));
+            assert!(c.slots[2].is_none());
+        }
+        st.held = Some(Stack::new("gel", 3));
+        st.close_chest(&mut g);
+        assert!(st.chest.is_none());
+        assert!(st.held.is_none());
+        assert!(g.inv.count("gel") >= 3, "a pilha na mão volta para o inventário");
+    }
 }

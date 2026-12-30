@@ -53,6 +53,10 @@ pub struct TileDef {
     pub liquid: u8,
     /// Pode ser minerado/removido.
     pub mineable: bool,
+    /// Móvel atravessável (bancada, fornalha, bigorna, baú): o corpo passa na
+    /// horizontal e só colide quando cai por cima — dá para andar através e
+    /// ficar em pé em cima, como no Terraria.
+    pub platform: bool,
 }
 
 const fn t(name: &'static str, solid: bool, hardness: f32, drop: &'static str) -> TileDef {
@@ -65,6 +69,7 @@ const fn t(name: &'static str, solid: bool, hardness: f32, drop: &'static str) -
         light: 0,
         liquid: 0,
         mineable: true,
+        platform: false,
     }
 }
 
@@ -90,6 +95,7 @@ static DEFS: [TileDef; 28] = [
         light: 3,
         liquid: 0,
         mineable: true,
+        platform: false,
     },
     /* 13 ASH */ t("ash", true, 0.28, "ash"),
     /* 14 PLANKS */ t("planks", true, 0.40, "planks"),
@@ -103,9 +109,22 @@ static DEFS: [TileDef; 28] = [
         light: 14,
         liquid: 0,
         mineable: true,
+        platform: false,
     },
-    /* 17 WORKBENCH */ t("workbench", true, 0.35, "workbench"),
-    /* 18 FURNACE */ TileDef {
+    /* 17 WORKBENCH (atravessável: dá para andar por dentro e subir em cima) */
+    TileDef {
+        name: "workbench",
+        solid: true,
+        hardness: 0.35,
+        min_power: 0.0,
+        drop: "workbench",
+        light: 0,
+        liquid: 0,
+        mineable: true,
+        platform: true,
+    },
+    /* 18 FURNACE (atravessável) */
+    TileDef {
         name: "furnace",
         solid: true,
         hardness: 0.50,
@@ -114,17 +133,31 @@ static DEFS: [TileDef; 28] = [
         light: 10,
         liquid: 0,
         mineable: true,
+        platform: true,
     },
-    /* 19 ANVIL */ t("anvil", true, 0.50, "anvil"),
-    /* 20 CHEST */ TileDef {
+    /* 19 ANVIL (atravessável) */
+    TileDef {
+        name: "anvil",
+        solid: true,
+        hardness: 0.50,
+        min_power: 0.0,
+        drop: "anvil",
+        light: 0,
+        liquid: 0,
+        mineable: true,
+        platform: true,
+    },
+    /* 20 CHEST (atravessável e craftável) */
+    TileDef {
         name: "chest",
         solid: true,
         hardness: 0.40,
         min_power: 0.0,
-        drop: "",
+        drop: "chest",
         light: 0,
         liquid: 0,
         mineable: true,
+        platform: true,
     },
     /* 21 LIFE_CRYSTAL */ TileDef {
         name: "life_crystal",
@@ -135,6 +168,7 @@ static DEFS: [TileDef; 28] = [
         light: 9,
         liquid: 0,
         mineable: true,
+        platform: false,
     },
     /* 22 WATER */ TileDef {
         name: "water",
@@ -145,6 +179,7 @@ static DEFS: [TileDef; 28] = [
         light: 0,
         liquid: 1,
         mineable: false,
+        platform: false,
     },
     /* 23 LAVA */ TileDef {
         name: "lava",
@@ -155,6 +190,7 @@ static DEFS: [TileDef; 28] = [
         light: 12,
         liquid: 2,
         mineable: false,
+        platform: false,
     },
     /* 24 OBSIDIAN_BRICKS */ t("obsidian_bricks", true, 0.90, "obsidian_bricks"),
     /* 25 MUSHROOM */ t("mushroom", false, 0.05, "mushroom"),
@@ -168,6 +204,7 @@ static DEFS: [TileDef; 28] = [
         light: 0,
         liquid: 0,
         mineable: true,
+        platform: false,
     },
 ];
 

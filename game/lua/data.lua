@@ -40,6 +40,7 @@ data.items = {
   { id = "workbench", name = "Bancada de Trabalho", kind = "station", tile = "workbench", desc = "Permite criar ferramentas e móveis por perto." },
   { id = "furnace", name = "Fornalha", kind = "station", tile = "furnace", light = 10, desc = "Funde minérios em barras." },
   { id = "anvil", name = "Bigorna", kind = "station", tile = "anvil", desc = "Forja armas e picaretas melhores." },
+  { id = "chest", name = "Baú", kind = "station", tile = "chest", desc = "Guarda seus itens. Dá para atravessar e subir em cima, como no Terraria." },
 
   -- materiais -------------------------------------------------------------
   { id = "copper_bar", name = "Barra de Cobre", kind = "material", desc = "Metal básico." },
@@ -85,6 +86,7 @@ data.recipes = {
   { out = "stone_bricks", count = 1, needs = { { item = "stone", count = 2 } } },
   { out = "furnace", count = 1, needs = { { item = "stone", count = 20 }, { item = "wood", count = 4 }, { item = "torch", count = 3 } }, station = "workbench" },
   { out = "anvil", count = 1, needs = { { item = "iron_bar", count = 5 } }, station = "workbench" },
+  { out = "chest", count = 1, needs = { { item = "planks", count = 8 }, { item = "iron_bar", count = 2 } }, station = "workbench" },
   { out = "copper_bar", count = 1, needs = { { item = "copper_ore", count = 3 } }, station = "furnace" },
   { out = "iron_bar", count = 1, needs = { { item = "iron_ore", count = 3 } }, station = "furnace" },
   { out = "gold_bar", count = 1, needs = { { item = "gold_ore", count = 4 } }, station = "furnace" },

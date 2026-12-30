@@ -180,6 +180,9 @@ enum CapStage {
     HellPrep,
     CavePrep,
     PausePrep,
+    ChestPrep,
+    SwordPrep,
+    MinePrep,
     Done,
 }
 
@@ -627,6 +630,88 @@ impl App {
             CapStage::PausePrep => {
                 self.ui_state.pause_open = true;
             }
+            CapStage::ChestPrep => {
+                self.ui_state.pause_open = false;
+                if let Some(g) = self.game.as_mut() {
+                    g.toasts.clear();
+                    // procura um tile de ar apoiado em sólido perto do jogador para o baú
+                    let ptx = (g.player.cx() / world::TILE).floor() as i32;
+                    let pty = (g.player.feet() / world::TILE).floor() as i32;
+                    let mut spot: Option<(i32, i32)> = None;
+                    'procura: for dx in [-2i32, 2, -3, 3, -1, 1] {
+                        for dy in [-1i32, -2, 0] {
+                            let (tx, ty) = (ptx + dx, pty + dy);
+                            if tx > 1
+                                && ty > 1
+                                && (tx as usize) < g.world.w - 1
+                                && (ty as usize) < g.world.h - 2
+                                && g.world.tile_i(tx, ty) == world::AIR
+                                && world::tile_def(g.world.tile_i(tx, ty + 1)).solid
+                            {
+                                spot = Some((tx, ty));
+                                break 'procura;
+                            }
+                        }
+                    }
+                    if let Some((tx, ty)) = spot {
+                        g.world.set(tx as usize, ty as usize, world::CHEST);
+                        g.world.chests.insert(
+                            (tx, ty),
+                            world::Chest {
+                                items: vec![
+                                    crate::inventory::Stack::new("wood", 24),
+                                    crate::inventory::Stack::new("iron_bar", 5),
+                                    crate::inventory::Stack::new("healing_potion", 2),
+                                    crate::inventory::Stack::new("torch", 9),
+                                ],
+                            },
+                        );
+                        self.ui_state.open_chest(g, tx, ty);
+                    }
+                }
+            }
+            CapStage::SwordPrep => {
+                if self.ui_state.chest.is_some() {
+                    if let Some(g) = self.game.as_mut() {
+                        self.ui_state.close_chest(g);
+                    }
+                }
+                if let Some(g) = self.game.as_mut() {
+                    g.toasts.clear();
+                    // coloca uma espada no atalho para o golpe aparecer
+                    let sword = g.inv.slots.iter().position(|s| {
+                        s.as_ref()
+                            .map(|st| g.data.item(&st.item).map(|d| d.kind == "sword").unwrap_or(false))
+                            .unwrap_or(false)
+                    });
+                    if let Some(i) = sword {
+                        if i >= inventory::HOTBAR {
+                            g.inv.slots.swap(i, 1);
+                            g.selected = 1;
+                        } else {
+                            g.selected = i;
+                        }
+                    }
+                }
+            }
+            CapStage::MinePrep => {
+                if let Some(g) = self.game.as_mut() {
+                    // usa a picareta de cobre (mais lenta, dá tempo de capturar a animação)
+                    if let Some(pi) = g.inv.slots.iter().position(|s| s.as_ref().map(|st| st.item == "copper_pickaxe").unwrap_or(false)) {
+                        if pi >= inventory::HOTBAR {
+                            g.inv.slots.swap(pi, 0);
+                            g.selected = 0;
+                        } else {
+                            g.selected = pi;
+                        }
+                    }
+                    let tx = (g.player.cx() / world::TILE).floor() as i32;
+                    let ty = ((g.player.feet() + 2.0) / world::TILE).floor() as i32;
+                    if tx > 0 && ty > 0 && (tx as usize) < g.world.w - 1 && (ty as usize) < g.world.h - 1 {
+                        g.world.set(tx as usize, ty as usize, world::STONE);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -698,7 +783,42 @@ impl App {
             }
             CapStage::PausePrep => {
                 if dt > 0.45 {
-                    request = Some(("07-pausa.png", CapStage::Done));
+                    request = Some(("07-pausa.png", CapStage::ChestPrep));
+                }
+            }
+            CapStage::ChestPrep => {
+                if dt > 0.55 {
+                    request = Some(("08-bau.png", CapStage::SwordPrep));
+                }
+            }
+            CapStage::SwordPrep => {
+                // espada: golpe para a direita (aparece o quadro de ataque)
+                if let Some(g) = self.game.as_ref() {
+                    ctrl = Some(Controls {
+                        primary: true,
+                        primary_pressed: true,
+                        mouse_world: Some((g.player.cx() + 28.0, g.player.cy())),
+                        ..Default::default()
+                    });
+                }
+                if dt > 0.2 {
+                    request = Some(("09-espada.png", CapStage::MinePrep));
+                }
+            }
+            CapStage::MinePrep => {
+                // picareta: minerando o bloco de pedra logo abaixo dos pés
+                if let Some(g) = self.game.as_ref() {
+                    let tx = (g.player.cx() / world::TILE).floor() as i32;
+                    let ty = ((g.player.feet() + 2.0) / world::TILE).floor() as i32;
+                    ctrl = Some(Controls {
+                        primary: true,
+                        primary_pressed: true,
+                        mouse_world: Some(((tx as f32 + 0.5) * world::TILE, (ty as f32 + 0.5) * world::TILE)),
+                        ..Default::default()
+                    });
+                }
+                if dt > 0.19 {
+                    request = Some(("10-picareta.png", CapStage::Done));
                 }
             }
             CapStage::Done => {
@@ -712,7 +832,7 @@ impl App {
 
         if let Some((name, after)) = request {
             // as capturas de jogo não devem mostrar avisos antigos (mudanças de NPC etc.)
-            if matches!(name, "02-jogo.png" | "05-inferno.png" | "06-caverna.png") {
+            if matches!(name, "02-jogo.png" | "05-inferno.png" | "06-caverna.png" | "08-bau.png" | "09-espada.png" | "10-picareta.png") {
                 if let Some(g) = self.game.as_mut() {
                     g.toasts.clear();
                 }
@@ -800,6 +920,7 @@ impl App {
 
         let modal_dialogue = self.ui_state.dialogue.is_some();
         let modal_inventory = self.ui_state.inventory_open;
+        let modal_chest = self.ui_state.chest.is_some();
         let modal_pause = self.ui_state.pause_open;
 
         if modal_dialogue {
@@ -824,6 +945,28 @@ impl App {
                 self.ui_state.inventory_open = false;
             } else {
                 // teclas 1-0 escolhem o espaço do atalho mesmo com o inventário aberto
+                let digits = [
+                    Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5,
+                    Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0,
+                ];
+                for (i, k) in digits.iter().enumerate() {
+                    if pressed(*k) {
+                        if let Some(g) = self.game.as_mut() {
+                            g.selected = i;
+                            self.ui_state.hotbar_pulse = 0.0;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if modal_chest {
+            if pressed(Key::Escape) || pressed(Key::E) || pressed(Key::I) || pressed(Key::Tab) {
+                if let Some(g) = self.game.as_mut() {
+                    self.ui_state.close_chest(g);
+                }
+            } else {
                 let digits = [
                     Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5,
                     Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0,
@@ -908,8 +1051,9 @@ impl App {
             }
         }
 
-        // interagir (E)
+        // interagir (E): conversa com NPC ou abre o baú próximo
         if pressed(Key::E) {
+            let mut open_chest: Option<(i32, i32)> = None;
             if let Some(g) = self.game.as_mut() {
                 if g.player.dead {
                     return;
@@ -920,6 +1064,16 @@ impl App {
                     self.ui_state.dialogue = d;
                     return;
                 }
+                open_chest = g.pending_chest.take();
+            }
+            if let Some((tx, ty)) = open_chest {
+                if let Some(g) = self.game.as_mut() {
+                    if !g.world.chests.contains_key(&(tx, ty)) {
+                        g.world.chests.insert((tx, ty), world::Chest { items: Vec::new() });
+                    }
+                    self.ui_state.open_chest(g, tx, ty);
+                }
+                return;
             }
         }
 
@@ -982,7 +1136,7 @@ impl App {
         };
 
         // HUD
-        if !self.ui_state.inventory_open && self.ui_state.dialogue.is_none() {
+        if !self.ui_state.inventory_open && self.ui_state.chest.is_none() && self.ui_state.dialogue.is_none() {
             ui::draw_hud(ctx, g, &self.atlas, &mut self.ui_state, prompt.as_deref());
         }
 
@@ -1007,6 +1161,11 @@ impl App {
             if ui::draw_inventory(ctx, g, &self.atlas, &mut self.ui_state) {
                 self.ui_state.inventory_open = false;
             }
+        }
+
+        // baú aberto (guardar/pegar itens)
+        if self.ui_state.chest.is_some() {
+            ui::draw_chest(ctx, g, &self.atlas, &mut self.ui_state);
         }
 
         // pausa
