@@ -477,7 +477,7 @@ impl App {
             }
             CapStage::InventoryPrep => {
                 if let Some(g) = self.game.as_mut() {
-                    let grants: [(&str, u32); 29] = [
+                    let grants: [(&str, u32); 34] = [
                         ("wood", 24),
                         ("planks", 30),
                         ("sand", 12),
@@ -504,9 +504,14 @@ impl App {
                         ("corrupted_wood", 14),
                         ("ancient_seed", 1),
                         ("root_core", 1),
-                        ("root_heart", 1),
                         ("root_essence", 2),
                         ("root_blade", 1),
+                        ("iron_helmet", 1),
+                        ("iron_chestplate", 1),
+                        ("iron_leggings", 1),
+                        ("gold_helmet", 1),
+                        ("gold_chestplate", 1),
+                        ("gold_leggings", 1),
                     ];
                     for (item, n) in grants {
                         if g.data.item(item).is_some() {
@@ -514,6 +519,12 @@ impl App {
                         }
                     }
                     g.selected = 0;
+                    // deixa o conjunto de cobre vestido e o acessório equipado na foto
+                    g.player.equipment = game::Equipment::new();
+                    g.player.equipment.set_slot(0, Some("copper_helmet".into()));
+                    g.player.equipment.set_slot(1, Some("copper_chestplate".into()));
+                    g.player.equipment.set_slot(2, Some("copper_leggings".into()));
+                    g.player.equipment.set_slot(game::EQUIP_ACC1, Some("root_heart".into()));
                 }
                 self.ui_state.inventory_open = true;
             }

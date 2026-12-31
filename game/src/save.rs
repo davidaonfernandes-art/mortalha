@@ -1,7 +1,7 @@
 //! Salvamento do mundo em `~/.local/share/mortalha/save/world.json.gz`
 //! (ou `$MORTALHA_HOME/data/save`, ou `$MORTALHA_SAVE_DIR`).
 
-use crate::game::{Game, Npc, Player, Stats};
+use crate::game::{Equipment, Game, Npc, Player, Stats, EQUIP_SLOTS};
 use crate::inventory::{Inventory, Stack};
 use crate::world::{
     rle_decode, rle_encode, tile_def, Chest, AIR, LEAVES, LEGACY_WORLD_H, LEGACY_WORLD_W, TILE,
@@ -25,9 +25,12 @@ pub struct PlayerSave {
     pub hp: f32,
     pub max_hp: i32,
     pub facing: i32,
-    /// Acessório equipado (opcional em saves antigos).
+    /// Acessório equipado (formato antigo, até a 0.3.10; espelha o 1º acessório).
     #[serde(default)]
     pub accessory: Option<String>,
+    /// Armaduras e acessórios equipados (opcional em saves antigos).
+    #[serde(default)]
+    pub equipment: Equipment,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -273,7 +276,8 @@ pub fn save_game_slot(dir: &Path, slot: usize, g: &Game, name: Option<&str>) -> 
             hp: g.player.hp,
             max_hp: g.player.max_hp,
             facing: g.player.facing,
-            accessory: g.player.accessory.clone(),
+            accessory: g.player.equipment.slot(crate::game::EQUIP_ACC1).map(str::to_string),
+            equipment: g.player.equipment.clone().normalized(),
         },
         inv: g.inv.clone(),
         selected: g.selected,
@@ -469,9 +473,27 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     g.player.y = p.y.clamp(0.0, g.world.h as f32 * TILE - crate::game::PH);
     g.player.hp = p.hp.clamp(1.0, p.max_hp.max(1) as f32);
     g.player.max_hp = p.max_hp.max(1);
-    g.player.accessory = p
-        .accessory
-        .filter(|id| g.data.item(id).is_some() && id != "");
+    // equipamento: formato novo (equipment) ou o antigo (accessory único)
+    let mut eq = p.equipment.clone().normalized();
+    if eq.accessories.iter().all(|a| a.is_none()) {
+        if let Some(acc) = p.accessory.clone() {
+            if g.data.item(&acc).is_some() {
+                eq.accessories[0] = Some(acc);
+            }
+        }
+    }
+    g.player.equipment = eq;
+    let mut invalid_slots: Vec<usize> = Vec::new();
+    for i in 0..EQUIP_SLOTS {
+        if let Some(id) = g.player.equipment.slot(i).map(str::to_string) {
+            if !g.equip_fits(&id, i) {
+                invalid_slots.push(i);
+            }
+        }
+    }
+    for i in invalid_slots {
+        g.player.equipment.set_slot(i, None);
+    }
     // o chefe nunca é salvo no meio da luta: começa sempre adormecido
     g.boss = None;
     g.boss_projs.clear();
@@ -531,6 +553,12 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
 /// Reconstrói o `Player` (usado em testes).
 #[allow(dead_code)]
 pub fn player_from_save(p: PlayerSave) -> Player {
+    let mut equipment = p.equipment.clone().normalized();
+    if equipment.accessories.iter().all(|a| a.is_none()) {
+        if let Some(acc) = p.accessory.clone() {
+            equipment.accessories[0] = Some(acc);
+        }
+    }
     Player {
         x: p.x,
         y: p.y,
@@ -539,7 +567,7 @@ pub fn player_from_save(p: PlayerSave) -> Player {
         on_ground: false,
         coyote: 0.0,
         facing: p.facing,
-        accessory: p.accessory.clone(),
+        equipment,
         hp: p.hp,
         max_hp: p.max_hp,
         invuln: 0.0,
@@ -729,6 +757,43 @@ mod tests {
     }
 
     #[test]
+    fn save_guarda_armaduras_e_acessorios_equipados() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(4321);
+        g.player.equipment.set_slot(0, Some("iron_helmet".into()));
+        g.player.equipment.set_slot(1, Some("gold_chestplate".into()));
+        g.player.equipment.set_slot(2, Some("copper_leggings".into()));
+        g.player.equipment.set_slot(crate::game::EQUIP_ACC1, Some("root_heart".into()));
+        save_game(dir.path(), &g).unwrap();
+        let loaded = load_game(dir.path()).unwrap().expect("save carregado");
+        assert_eq!(loaded.player.equipment.slot(0), Some("iron_helmet"));
+        assert_eq!(loaded.player.equipment.slot(1), Some("gold_chestplate"));
+        assert_eq!(loaded.player.equipment.slot(2), Some("copper_leggings"));
+        assert_eq!(loaded.player.equipment.slot(crate::game::EQUIP_ACC1), Some("root_heart"));
+        assert_eq!(loaded.player.equipment.slot(crate::game::EQUIP_ACC2), None);
+        assert_eq!(loaded.armor_defense(), 2 + 5 + 1);
+        // item inválido no espaço é descartado ao carregar
+        let path = save_file(dir.path());
+        let mut raw = String::new();
+        {
+            let bytes = std::fs::read(&path).unwrap();
+            let mut dec = GzDecoder::new(&bytes[..]);
+            dec.read_to_string(&mut raw).unwrap();
+        }
+        let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        v["player"]["equipment"]["helmet"] = serde_json::json!("root_heart");
+        v["player"]["equipment"]["accessories"] = serde_json::json!(["copper_helmet", "root_heart"]);
+        let json = serde_json::to_vec(&v).unwrap();
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&json).unwrap();
+        std::fs::write(&path, enc.finish().unwrap()).unwrap();
+        let loaded2 = load_game(dir.path()).unwrap().expect("save carregado com itens inválidos");
+        assert_eq!(loaded2.player.equipment.slot(0), None, "capacete inválido é removido");
+        assert_eq!(loaded2.player.equipment.slot(crate::game::EQUIP_ACC1), None, "acessório inválido é removido");
+        assert!(loaded2.player.equipment.has_accessory("root_heart"));
+    }
+
+    #[test]
     fn save_de_antes_do_chefe_ganha_altar_e_guarda_acessorio() {
         use crate::world::{ALTAR, DEAD_WOOD, ROOT, STONE};
         let dir = tempfile::tempdir().unwrap();
@@ -746,11 +811,12 @@ mod tests {
         }
         g.world.altar_tile = None;
         g.world.chests.retain(|&(x, y), c| !c.items.iter().any(|it| it.item == "ancient_seed") && (x, y) != (altar.0 as i32, altar.1 as i32));
-        g.player.accessory = Some("root_heart".into());
+        g.player.equipment.set_slot(crate::game::EQUIP_ACC1, Some("root_heart".into()));
         // save com campo accessory presente (como o save novo)
         save_game(dir.path(), &g).unwrap();
         let loaded = load_game(dir.path()).unwrap().expect("mundo carregado");
-        assert_eq!(loaded.player.accessory.as_deref(), Some("root_heart"));
+        assert!(loaded.player.equipment.has_accessory("root_heart"));
+        assert_eq!(loaded.player.equipment.slot(crate::game::EQUIP_ACC1), Some("root_heart"));
         let (ax, ay) = loaded.world.altar_tile.expect("estrutura do chefe recriada ao carregar");
         assert_eq!(loaded.world.tile_i(ax as i32, ay as i32), ALTAR);
         assert!(loaded.world.tiles.iter().any(|&t| t == ROOT));
@@ -765,13 +831,30 @@ mod tests {
             dec.read_to_string(&mut raw).unwrap();
         }
         let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        v["player"].as_object_mut().unwrap().remove("accessory");
+        // save anterior à 0.3.11: só tinha `accessory`, sem `equipment`
+        v["player"].as_object_mut().unwrap().remove("equipment");
         let json = serde_json::to_vec(&v).unwrap();
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
         enc.write_all(&json).unwrap();
         std::fs::write(&path, enc.finish().unwrap()).unwrap();
-        let loaded2 = load_game(dir.path()).unwrap().expect("mundo carregado sem accessory");
-        assert!(loaded2.player.accessory.is_none());
+        let loaded2 = load_game(dir.path()).unwrap().expect("mundo carregado com accessory antigo");
+        assert!(loaded2.player.equipment.has_accessory("root_heart"), "acessório antigo vira 1º acessório");
+        assert_eq!(loaded2.player.equipment.slot(crate::game::EQUIP_ACC1), Some("root_heart"));
+        // sem `accessory` e sem `equipment` (save bem antigo): carrega sem acessório
+        let mut raw2 = String::new();
+        {
+            let bytes = std::fs::read(&path).unwrap();
+            let mut dec = GzDecoder::new(&bytes[..]);
+            dec.read_to_string(&mut raw2).unwrap();
+        }
+        let mut v2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+        v2["player"].as_object_mut().unwrap().remove("accessory");
+        let json2 = serde_json::to_vec(&v2).unwrap();
+        let mut enc2 = GzEncoder::new(Vec::new(), Compression::default());
+        enc2.write_all(&json2).unwrap();
+        std::fs::write(&path, enc2.finish().unwrap()).unwrap();
+        let loaded3 = load_game(dir.path()).unwrap().expect("mundo carregado sem accessory/equipment");
+        assert!(!loaded3.player.equipment.has_accessory("root_heart"));
     }
 
     #[test]
@@ -794,7 +877,7 @@ mod tests {
             tiles_rle: rle_encode(&old_tiles),
             time: 12.0,
             day: 2,
-            player: PlayerSave { x: old_px, y: 150.0 * TILE, hp: 80.0, max_hp: 100, facing: 1, accessory: None },
+            player: PlayerSave { x: old_px, y: 150.0 * TILE, hp: 80.0, max_hp: 100, facing: 1, accessory: None, equipment: Equipment::default() },
             inv: g.inv.clone(),
             selected: 0,
             stats: g.stats.clone(),

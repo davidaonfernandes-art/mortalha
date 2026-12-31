@@ -556,6 +556,7 @@ fn item_tooltip(ui: &mut Ui, data: &Data, item: &str) {
             "heal" => "Cura",
             "mirror" => "Item mágico",
             "accessory" => "Acessório",
+            "armor" => "Armadura",
             _ => "",
         };
         ui.set_max_width(260.0);
@@ -571,6 +572,15 @@ fn item_tooltip(ui: &mut Ui, data: &Data, item: &str) {
         }
         if def.kind == "sword" {
             ui.label(RichText::new(format!("Dano: {}", def.damage)).font(f_medium(12.5)).color(INFO));
+        }
+        if def.kind == "armor" {
+            let slot_name = match def.slot.as_deref() {
+                Some("helmet") => "Capacete",
+                Some("chest") => "Peitoral",
+                Some("legs") => "Grevas",
+                _ => "Armadura",
+            };
+            ui.label(RichText::new(format!("Defesa: {}  ·  Espaço: {}", def.defense, slot_name)).font(f_medium(12.5)).color(INFO));
         }
     }
 }
@@ -847,10 +857,30 @@ pub fn draw_dialogue(ctx: &egui::Context, atlas: &Atlas, d: &Dialogue) -> bool {
 
 // Inventário e criação ------------------------------------------------------------
 
+/// Tenta colocar a pilha segurada pelo cursor no espaço de equipamento `eslot`.
+/// Se já houver algo lá, o item antigo vai para a mão (troca, como nos slots).
+fn try_equip_held(g: &mut Game, held: &mut Option<Stack>, eslot: usize) -> bool {
+    let Some(st) = held.clone() else { return false };
+    if st.count != 1 {
+        g.toast("Itens empilhados não podem ser equipados.");
+        return false;
+    }
+    if !g.equip_fits(&st.item, eslot) {
+        g.toast("Este item não vai nesse espaço de equipamento.");
+        return false;
+    }
+    let old = g.player.equipment.slot(eslot).map(str::to_string);
+    g.player.equipment.set_slot(eslot, Some(st.item.clone()));
+    *held = old.map(|id| Stack::new(&id, 1));
+    g.equip_feedback(&st.item);
+    true
+}
+
 pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state: &mut UiState) -> bool {
     let mut close = false;
     let mut clicked_recipe: Option<usize> = None;
     let mut slot_rects: Vec<Rect> = vec![Rect::NOTHING; crate::inventory::SLOTS];
+    let mut equip_rects: Vec<Rect> = vec![Rect::NOTHING; crate::game::EQUIP_SLOTS];
     let holding = ui_state.held.is_some();
     let screen = ctx.screen_rect();
     dim_screen(ctx, 0.66, Color32::from_rgb(4, 3, 9));
@@ -879,7 +909,7 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                             if ui.add(btn).clicked() {
                                 close = true;
                             }
-                            ui.label(RichText::new("Clique: pegar/soltar  ·  Direito: metade/1  ·  Arraste  ·  Shift: atalho ↔ mochila  ·  Fora: chão").font(f_medium(11.5)).color(FAINT));
+                            ui.label(RichText::new("Clique: pegar/soltar · Direito: metade/1 · Shift: atalho ↔ mochila/equipar · Arraste para os espaços de equipamento · Fora: chão").font(f_medium(11.0)).color(FAINT));
                         });
                     });
                     ui.add_space(8.0);
@@ -891,6 +921,55 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                         // ── coluna esquerda: grade de espaços ──────────────────
                         ui.vertical(|ui| {
                             ui.set_width(left_w);
+                            // ── equipamento: 3 armaduras + 2 acessórios ────────────
+                            Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(0x0d, 0x0b, 0x15, 205))
+                                .stroke(panel_border(0.2))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(left_w - 22.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let labels = [("Capacete", 0usize), ("Peitoral", 1), ("Grevas", 2), ("Acess. 1", 3), ("Acess. 2", 4)];
+                                        for (label, idx) in labels {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.label(RichText::new(label).font(f_medium(10.5)).color(FAINT));
+                                                let (r, resp) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::click());
+                                                equip_rects[idx] = r;
+                                                let item = g.player.equipment.slot(idx).map(|id| Stack::new(id, 1));
+                                                draw_slot(ui.painter(), atlas, &g.data, r, item.as_ref(), false, resp.hovered(), None);
+                                                let edge = if idx >= 3 { Color32::from_rgb(0x9a, 0x74, 0xd0) } else { fill_alpha(GOLD, 0.45) };
+                                                ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, if resp.hovered() { fill_alpha(GOLD_BRIGHT, 0.8) } else { fill_alpha(edge, 0.35) }), egui::StrokeKind::Inside);
+                                                if let Some(st) = item {
+                                                    if !holding {
+                                                        let item_id = st.item.clone();
+                                                        resp.on_hover_ui(|ui| {
+                                                            item_tooltip(ui, &g.data, &item_id);
+                                                            ui.label(RichText::new("Clique para retirar  ·  Direito: vai para a mochila").font(f_medium(11.5)).color(FAINT));
+                                                        });
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            ui.label(RichText::new("Equipamento").font(f_semi(13.5)).color(GOLD_BRIGHT));
+                                            ui.label(RichText::new(format!("Defesa total: {}", g.armor_defense())).font(f_medium(12.5)).color(INFO));
+                                            let accs: Vec<String> = [3usize, 4]
+                                                .iter()
+                                                .filter_map(|&i| g.player.equipment.slot(i))
+                                                .map(|id| g.data.item(id).map(|d| d.name.clone()).unwrap_or_else(|| id.to_string()))
+                                                .collect();
+                                            ui.label(RichText::new(format!("Acessórios: {}", if accs.is_empty() { "Nenhum".to_string() } else { accs.join(", ") })).font(f_medium(11.5)).color(MUTED));
+                                            ui.label(RichText::new("Arraste ou Shift+clique para vestir.").font(f_medium(10.5)).color(FAINT));
+                                        });
+                                    });
+                                });
+                            ui.add_space(8.0);
+
                             let slot = 48.0;
                             let sgap = 6.0;
                             for row in 0..4usize {
@@ -964,9 +1043,11 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                             ui.label(RichText::new(format!("Estações por perto: {st_txt}")).font(f_medium(12.5)).color(if stations.is_empty() { FAINT } else { OK }));
                             ui.add_space(6.0);
 
-                            let craftable: Vec<bool> = g.data.recipes.iter().map(|r| g.inv.can_craft(r, &stations)).collect();
+                            let unlocked: Vec<bool> = g.data.recipes.iter().map(|r| g.recipe_unlocked(r)).collect();
+                            let has_all: Vec<bool> = g.data.recipes.iter().map(|r| g.inv.can_craft(r, &stations)).collect();
+                            let craftable: Vec<bool> = (0..g.data.recipes.len()).map(|i| unlocked[i] && has_all[i]).collect();
                             let mut order: Vec<usize> = (0..g.data.recipes.len()).collect();
-                            order.sort_by_key(|&i| (!craftable[i], i));
+                            order.sort_by_key(|&i| (!craftable[i], !unlocked[i], i));
                             let n_ready = craftable.iter().filter(|&&c| c).count();
 
                             egui::ScrollArea::vertical()
@@ -980,6 +1061,8 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                                     for &idx in &order {
                                         let recipe = &g.data.recipes[idx];
                                         let can = craftable[idx];
+                                        let is_unlocked = unlocked[idx];
+                                        let lock_txt = g.recipe_lock_text(recipe);
                                         let (r, resp) = ui.allocate_exact_size(vec2(row_w, 54.0), Sense::click());
                                         let hovered = resp.hovered();
                                         let p = ui.painter();
@@ -993,6 +1076,8 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                                         p.rect_filled(r, CornerRadius::same(8), bg);
                                         let bcol = if can {
                                             fill_alpha(GOLD, if hovered { 0.85 } else { 0.38 })
+                                        } else if !is_unlocked {
+                                            Color32::from_rgba_unmultiplied(217, 63, 76, if hovered { 130 } else { 50 })
                                         } else {
                                             Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 34 } else { 16 })
                                         };
@@ -1002,11 +1087,13 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                                             p.rect_filled(Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 8.0), pos2(r.left() + 4.0, r.bottom() - 8.0)), CornerRadius::same(2), Color32::from_rgb(0x74, 0xd0, 0x8c));
                                         }
                                         let icon = Rect::from_min_size(r.min + vec2(10.0, 9.0), vec2(36.0, 36.0));
-                                        let tint = if can { Color32::WHITE } else { Color32::from_rgba_unmultiplied(205, 205, 215, 120) };
+                                        let tint = if can { Color32::WHITE } else if !is_unlocked { Color32::from_rgba_unmultiplied(190, 170, 190, 85) } else { Color32::from_rgba_unmultiplied(205, 205, 215, 120) };
                                         paint_item(p, atlas, &g.data, &recipe.out, icon, tint);
                                         let name = g.data.item(&recipe.out).map(|d| d.name.clone()).unwrap_or_else(|| recipe.out.clone());
-                                        p.text(pos2(r.left() + 54.0, r.top() + 17.0), Align2::LEFT_CENTER, format!("{name}  x{}", recipe.count), f_semi(14.5), if can { TEXT } else { Color32::from_rgb(0xb6, 0xae, 0xc0) });
-                                        if let Some(st) = &recipe.station {
+                                        p.text(pos2(r.left() + 54.0, r.top() + 17.0), Align2::LEFT_CENTER, format!("{name}  x{}", recipe.count), f_semi(14.5), if can { TEXT } else if !is_unlocked { Color32::from_rgb(0xcf, 0xa8, 0xb2) } else { Color32::from_rgb(0xb6, 0xae, 0xc0) });
+                                        if let Some(lock) = &lock_txt {
+                                            p.text(pos2(r.right() - 9.0, r.top() + 16.0), Align2::RIGHT_CENTER, lock, f_medium(10.5), Color32::from_rgb(0xf0, 0x8a, 0x8a));
+                                        } else if let Some(st) = &recipe.station {
                                             let owned = stations.iter().any(|s| s == st);
                                             p.text(pos2(r.right() - 9.0, r.top() + 16.0), Align2::RIGHT_CENTER, crate::inventory::station_label(st), f_medium(11.0), if owned { OK } else { WARN });
                                         }
@@ -1054,12 +1141,20 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
                                                 let short = g.data.item(&n.item).map(|d| d.name.clone()).unwrap_or_else(|| n.item.clone());
                                                 ui.label(RichText::new(format!("• {} {}/{}", short, have.min(n.count), n.count)).font(f_medium(12.5)).color(if ok { OK } else { BAD }));
                                             }
-                                            if let Some(st) = &recipe.station {
+                                            if let Some(lock) = &lock_txt {
+                                                ui.label(RichText::new(format!("Bloqueada: {lock}")).font(f_medium(12.5)).color(Color32::from_rgb(0xf0, 0x8a, 0x8a)));
+                                            } else if let Some(st) = &recipe.station {
                                                 let owned = stations.iter().any(|s| s == st);
                                                 ui.label(RichText::new(format!("Estação: {} {}", crate::inventory::station_label(st), if owned { "(por perto)" } else { "(ausente)" })).font(f_medium(12.5)).color(if owned { OK } else { WARN }));
                                             }
-                                            let hint = if can { "Clique para criar" } else { "Materiais ou estação insuficientes" };
-                                            ui.label(RichText::new(hint).font(f_medium(12.0)).color(if can { GOLD } else { FAINT }));
+                                            let hint = if can {
+                                                "Clique para criar"
+                                            } else if let Some(lock) = &lock_txt {
+                                                lock.as_str()
+                                            } else {
+                                                "Materiais ou estação insuficientes"
+                                            };
+                                            ui.label(RichText::new(hint).font(f_medium(12.0)).color(if can { GOLD } else if !is_unlocked { Color32::from_rgb(0xf0, 0x8a, 0x8a) } else { FAINT }));
                                         });
                                     }
                                 });
@@ -1085,15 +1180,56 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
     });
     if let Some(pos) = pointer_pos {
         let hovered_slot = slot_rects.iter().position(|r| r.contains(pos));
+        let hovered_equip = equip_rects.iter().position(|r| r.contains(pos));
         if primary_pressed || secondary_pressed {
             let right = secondary_pressed && !primary_pressed;
-            if let Some(slot) = hovered_slot {
+            if let Some(eslot) = hovered_equip {
                 if ui_state.held.is_none() {
-                    g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, shift);
-                    ui_state.inv_drag_from = if ui_state.held.is_some() { Some(slot) } else { None };
-                } else {
-                    g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, false);
+                    if right {
+                        // botão direito no espaço equipado: devolve direto para a mochila
+                        if let Some(item) = g.player.equipment.slot(eslot).map(str::to_string) {
+                            if g.inv.add(&g.data, &item, 1) == 0 {
+                                g.player.equipment.set_slot(eslot, None);
+                                if let Some(def) = g.data.item(&item) {
+                                    g.toast(format!("{} desequipado.", def.name));
+                                }
+                            } else {
+                                g.toast("Inventário cheio! Use o clique esquerdo para segurar o item.");
+                            }
+                        }
+                    } else if let Some(item) = g.player.equipment.slot(eslot).map(str::to_string) {
+                        // clique esquerdo tira o item equipado para a mão
+                        g.player.equipment.set_slot(eslot, None);
+                        ui_state.held = Some(Stack::new(&item, 1));
+                        ui_state.inv_drag_from = None;
+                    }
+                } else if !right {
+                    try_equip_held(g, &mut ui_state.held, eslot);
                     ui_state.inv_drag_from = None;
+                }
+            } else if let Some(slot) = hovered_slot {
+                let mut equipped_direct = false;
+                if ui_state.held.is_none() && shift && !right {
+                    // Shift+clique em armadura/acessório veste direto no espaço livre
+                    if let Some(st) = g.inv.slots.get(slot).and_then(|s| s.clone()) {
+                        if st.count == 1 && g.is_equippable(&st.item) {
+                            if let Some(eslot) = g.find_free_equip_slot(&st.item) {
+                                g.inv.slots[slot] = None;
+                                g.player.equipment.set_slot(eslot, Some(st.item.clone()));
+                                g.equip_feedback(&st.item);
+                                equipped_direct = true;
+                            }
+                        }
+                    }
+                }
+                if !equipped_direct {
+                    if ui_state.held.is_none() {
+                        g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, shift);
+                        ui_state.inv_drag_from = if ui_state.held.is_some() { Some(slot) } else { None };
+                    } else {
+                        g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, false);
+                        ui_state.inv_drag_from = None;
+                    }
                 }
             } else if !panel_rect.contains(pos) && ui_state.held.is_some() {
                 ui_state.drop_held(g);
@@ -1102,7 +1238,11 @@ pub fn draw_inventory(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state
         if primary_released || secondary_released {
             if let Some(origin) = ui_state.inv_drag_from.take() {
                 let right = secondary_released && !primary_released;
-                if let Some(slot) = hovered_slot {
+                if let Some(eslot) = hovered_equip {
+                    if !right && ui_state.held.is_some() {
+                        try_equip_held(g, &mut ui_state.held, eslot);
+                    }
+                } else if let Some(slot) = hovered_slot {
                     if slot != origin && ui_state.held.is_some() {
                         g.inv.interact_slot(&g.data, &mut ui_state.held, slot, right, false);
                     }

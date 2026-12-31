@@ -1,7 +1,7 @@
 //! Simulação do jogo: jogador, física, mineração/construção, combate,
 //! inimigos, NPCs, itens no chão, criação e progressão de vida.
 
-use crate::data::Data;
+use crate::data::{Data, RecipeDef};
 use crate::inventory::{Inventory, Stack};
 use crate::world::*;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,83 @@ pub struct Stats {
     pub deaths: u32,
     #[serde(default)]
     pub bosses_killed: u32,
+}
+
+/// Quantidade de espaços de equipamento: 0 capacete, 1 peitoral, 2 grevas,
+/// 3 e 4 acessórios.
+pub const EQUIP_SLOTS: usize = 5;
+pub const EQUIP_ACC1: usize = 3;
+pub const EQUIP_ACC2: usize = 4;
+
+/// Equipamento vestido pelo jogador. Guarda os ids dos itens (armaduras e
+/// acessórios não empilham), por isso é leve de salvar/carregar.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Equipment {
+    #[serde(default)]
+    pub helmet: Option<String>,
+    #[serde(default)]
+    pub chest: Option<String>,
+    #[serde(default)]
+    pub legs: Option<String>,
+    #[serde(default)]
+    pub accessories: Vec<Option<String>>,
+}
+
+impl Equipment {
+    pub fn new() -> Self {
+        Self::default().normalized()
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.accessories.resize(2, None);
+        self.accessories.truncate(2);
+        self
+    }
+
+    pub fn slot(&self, idx: usize) -> Option<&str> {
+        match idx {
+            0 => self.helmet.as_deref(),
+            1 => self.chest.as_deref(),
+            2 => self.legs.as_deref(),
+            3 => self.accessories.first().and_then(|a| a.as_deref()),
+            4 => self.accessories.get(1).and_then(|a| a.as_deref()),
+            _ => None,
+        }
+    }
+
+    pub fn set_slot(&mut self, idx: usize, item: Option<String>) {
+        if self.accessories.len() < 2 {
+            self.accessories.resize(2, None);
+        }
+        match idx {
+            0 => self.helmet = item,
+            1 => self.chest = item,
+            2 => self.legs = item,
+            3 => self.accessories[0] = item,
+            4 => self.accessories[1] = item,
+            _ => {}
+        }
+    }
+
+    pub fn has_accessory(&self, id: &str) -> bool {
+        self.accessories.iter().flatten().any(|a| a == id)
+    }
+
+    pub fn accessory_slot_of(&self, id: &str) -> Option<usize> {
+        self.accessories.iter().position(|a| a.as_deref() == Some(id))
+    }
+
+    pub fn remove_accessory(&mut self, id: &str) -> bool {
+        if self.accessories.len() < 2 {
+            self.accessories.resize(2, None);
+        }
+        if let Some(i) = self.accessory_slot_of(id) {
+            self.accessories[i] = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -50,8 +127,8 @@ pub struct Player {
     pub fall_peak: f32,
     /// Tempo (s) desde que começou a minerar; anima o braço/picareta.
     pub mine_anim_t: f32,
-    /// Acessório equipado (ex.: "root_heart"), ou None.
-    pub accessory: Option<String>,
+    /// Armaduras e acessórios equipados (capacete, peitoral, grevas, 2 acessórios).
+    pub equipment: Equipment,
 }
 
 impl Player {
@@ -449,7 +526,7 @@ impl Game {
             mine_progress: 0.0,
             fall_peak: 0.0,
             mine_anim_t: 0.0,
-            accessory: None,
+            equipment: Equipment::new(),
         };
         let mut game = Game {
             data,
@@ -542,10 +619,66 @@ impl Game {
     /// Alcance (em blocos) para minerar/colocar, considerando acessórios.
     pub fn reach_tiles(&self) -> f32 {
         let base = self.data.config.reach;
-        if self.player.accessory.as_deref() == Some("root_heart") {
+        if self.player.equipment.has_accessory("root_heart") {
             base + 1.0
         } else {
             base
+        }
+    }
+
+    /// Defesa total das armaduras equipadas (cada ponto reduz 1 de dano recebido,
+    /// com mínimo de 1 de dano).
+    pub fn armor_defense(&self) -> i32 {
+        let mut total = 0;
+        for i in 0..3 {
+            if let Some(id) = self.player.equipment.slot(i) {
+                if let Some(def) = self.data.item(id) {
+                    total += def.defense.max(0);
+                }
+            }
+        }
+        total
+    }
+
+    /// O item combina com o espaço de equipamento `slot_idx`?
+    pub fn equip_fits(&self, item: &str, slot_idx: usize) -> bool {
+        let Some(def) = self.data.item(item) else { return false };
+        match slot_idx {
+            0 => def.kind == "armor" && def.slot.as_deref() == Some("helmet"),
+            1 => def.kind == "armor" && def.slot.as_deref() == Some("chest"),
+            2 => def.kind == "armor" && def.slot.as_deref() == Some("legs"),
+            3 | 4 => def.kind == "accessory",
+            _ => false,
+        }
+    }
+
+    pub fn is_equippable(&self, item: &str) -> bool {
+        (0..EQUIP_SLOTS).any(|i| self.equip_fits(item, i))
+    }
+
+    /// Primeiro espaço vazio compatível com o item (usado no Shift+clique).
+    pub fn find_free_equip_slot(&self, item: &str) -> Option<usize> {
+        (0..EQUIP_SLOTS).find(|&i| self.equip_fits(item, i) && self.player.equipment.slot(i).is_none())
+    }
+
+    /// Receita liberada? Receitas com `unlock = "boss_kill"` só aparecem depois
+    /// de derrotar O Arauto das Raízes pela primeira vez.
+    pub fn recipe_unlocked(&self, recipe: &RecipeDef) -> bool {
+        match recipe.unlock.as_deref() {
+            None => true,
+            Some("boss_kill") => self.stats.bosses_killed >= 1,
+            Some(_) => false,
+        }
+    }
+
+    /// Texto explicando por que a receita está bloqueada (None = liberada).
+    pub fn recipe_lock_text(&self, recipe: &RecipeDef) -> Option<String> {
+        if self.recipe_unlocked(recipe) {
+            return None;
+        }
+        match recipe.unlock.as_deref() {
+            Some("boss_kill") => Some(self.data.s("craft_locked_boss").to_string()),
+            _ => Some("Receita bloqueada".into()),
         }
     }
 
@@ -679,7 +812,7 @@ impl Game {
         if c.right {
             dir += 1.0;
         }
-        let accel_bonus = if p.accessory.as_deref() == Some("root_heart") { 1.12 } else { 1.0 };
+        let accel_bonus = if p.equipment.has_accessory("root_heart") { 1.12 } else { 1.0 };
         let speed = cfg.walk_speed * accel_bonus * if p.in_water { 0.62 } else { 1.0 };
         let target = dir * speed;
         let accel = if p.on_ground { 1500.0 } else { 900.0 };
@@ -889,16 +1022,24 @@ impl Game {
                 }
             }
             "accessory" => {
+                // atalho: usar o acessório com o botão esquerdo equipa no primeiro
+                // espaço livre (ou desequipa, devolvendo ao inventário, se já estiver)
                 if c.primary_pressed {
-                    if self.player.accessory.as_deref() == Some(def.id.as_str()) {
-                        self.player.accessory = None;
-                        self.toast(format!("{} desequipado.", def.name));
-                        self.float_text(self.player.cx(), self.player.y - 6.0, "desequipado".into(), [0.8, 0.8, 0.85]);
+                    if self.player.equipment.has_accessory(&def.id) {
+                        if self.inv.add(&self.data, &def.id, 1) == 0 {
+                            self.player.equipment.remove_accessory(&def.id);
+                            self.toast(format!("{} desequipado.", def.name));
+                            self.float_text(self.player.cx(), self.player.y - 6.0, "desequipado".into(), [0.8, 0.8, 0.85]);
+                        } else {
+                            self.toast("Inventário cheio!");
+                        }
+                    } else if let Some(slot) = (EQUIP_ACC1..=EQUIP_ACC2).find(|&i| self.player.equipment.slot(i).is_none()) {
+                        if self.inv.remove(&def.id, 1) {
+                            self.player.equipment.set_slot(slot, Some(def.id.clone()));
+                            self.equip_feedback(&def.id);
+                        }
                     } else {
-                        self.player.accessory = Some(def.id.clone());
-                        self.toast(format!("{} equipado: alcance +1 bloco e velocidade +12%!", def.name));
-                        self.burst(self.player.cx(), self.player.cy(), 12, [0.95, 0.75, 0.35], 60.0);
-                        self.float_text(self.player.cx(), self.player.y - 6.0, format!("{} equipado", def.name), [1.0, 0.85, 0.45]);
+                        self.toast("Os dois espaços de acessório estão ocupados.");
                     }
                 }
             }
@@ -911,6 +1052,23 @@ impl Game {
             }
             _ => {}
         }
+    }
+
+    /// Aviso/partículas ao equipar algo (usado pelo atalho e pelo inventário).
+    pub fn equip_feedback(&mut self, item_id: &str) {
+        let Some(def) = self.data.item(item_id).cloned() else { return };
+        let msg = if def.kind == "accessory" {
+            if item_id == "root_heart" {
+                format!("{} equipado: alcance +1 bloco e velocidade +12%!", def.name)
+            } else {
+                format!("{} equipado!", def.name)
+            }
+        } else {
+            format!("{} equipado. Defesa total: {}.", def.name, self.armor_defense())
+        };
+        self.toast(msg);
+        self.burst(self.player.cx(), self.player.cy(), 12, [0.95, 0.75, 0.35], 60.0);
+        self.float_text(self.player.cx(), self.player.y - 6.0, format!("{} equipado", def.name), [1.0, 0.85, 0.45]);
     }
 
     fn try_mine(&mut self, dt: f32, mx: f32, my: f32, power: f32) {
@@ -1223,10 +1381,13 @@ impl Game {
     }
 
     pub fn hurt(&mut self, dmg: i32, from_x: f32) {
-        let p = &mut self.player;
-        if p.invuln > 0.0 || p.dead || dmg <= 0 {
+        if self.player.invuln > 0.0 || self.player.dead || dmg <= 0 {
             return;
         }
+        // armaduras reduzem o dano recebido (mínimo 1)
+        let defense = self.armor_defense();
+        let dmg = (dmg - defense).max(1);
+        let p = &mut self.player;
         p.hp -= dmg as f32;
         p.invuln = 0.7;
         p.hurt_flash = 0.3;
@@ -2171,6 +2332,9 @@ impl Game {
         let Some(recipe) = self.data.recipes.get(recipe_idx).cloned() else {
             return Err("receita inválida".into());
         };
+        if let Some(lock) = self.recipe_lock_text(&recipe) {
+            return Err(lock);
+        }
         let stations = self.stations();
         let count = self.inv.craft(&self.data, &recipe, &stations)?;
         let name = self.data.item(&recipe.out).map(|d| d.name.clone()).unwrap_or_else(|| recipe.out.clone());
@@ -2605,16 +2769,21 @@ mod tests {
         c.primary_pressed = true;
         c.primary = true;
         g.update(1.0 / 60.0, &c);
-        assert_eq!(g.player.accessory.as_deref(), Some("root_heart"));
+        assert!(g.player.equipment.has_accessory("root_heart"));
         assert!((g.reach_tiles() - (base_reach + 1.0)).abs() < 0.001, "alcance +1 bloco");
-        assert_eq!(g.inv.count("root_heart"), 1, "acessório não é consumido");
+        assert_eq!(g.inv.count("root_heart"), 0, "acessório saiu do inventário para o espaço de equipar");
+        assert!(g.player.equipment.has_accessory("root_heart"));
         assert!(g.toasts.iter().any(|t| t.text.contains("Coração de Raiz")));
 
         // velocidade: mesmo corredor plano, com e sem o acessório
         let (x0, fy) = (60usize, 200usize);
         carve_floor(&mut g, x0, 44, fy);
         let run = |g: &mut Game, acc: Option<&str>| -> f32 {
-            g.player.accessory = acc.map(|s| s.to_string());
+            if let Some(id) = acc {
+                g.player.equipment.set_slot(EQUIP_ACC1, Some(id.to_string()));
+            } else {
+                g.player.equipment.set_slot(EQUIP_ACC1, None);
+            }
             g.player.x = (x0 + 4) as f32 * TILE;
             g.player.y = fy as f32 * TILE - PH - 0.5;
             g.player.vx = 0.0;
@@ -2632,15 +2801,16 @@ mod tests {
         let fast = run(&mut g, Some("root_heart"));
         assert!(fast > slow + 4.0, "com acessório anda mais rápido: sem={slow}, com={fast}");
 
-        // clicar de novo desequipa
-        g.player.accessory = Some("root_heart".into());
+        // clicar de novo desequipa e devolve o acessório ao inventário
+        g.player.equipment.set_slot(EQUIP_ACC1, Some("root_heart".into()));
         g.inv.slots[0] = Some(Stack::new("root_heart", 1));
         g.selected = 0;
         g.player.invuln = 9999.0;
         let mut c2 = Controls::default();
         c2.primary_pressed = true;
         g.update(1.0 / 60.0, &c2);
-        assert!(g.player.accessory.is_none(), "segundo clique desequipa");
+        assert!(!g.player.equipment.has_accessory("root_heart"), "segundo clique desequipa");
+        assert_eq!(g.inv.count("root_heart"), 2, "as duas cópias voltam para o inventário");
         assert!((g.reach_tiles() - base_reach).abs() < 0.001);
     }
 
@@ -2855,6 +3025,138 @@ mod tests {
         let def = g.data.item("corrupted_wood").unwrap().clone();
         assert!(def.is_placeable());
         assert_eq!(tile_by_name(def.tile.as_deref().unwrap()), Some(DEAD_WOOD));
+    }
+
+    #[test]
+    fn receita_do_invocador_so_libera_depois_de_matar_o_arauto() {
+        let mut g = new_game(2024);
+        g.npcs.clear();
+        g.enemies.clear();
+        let (x0, fy) = (60usize, 200usize);
+        carve_floor(&mut g, x0, 16, fy);
+        g.player.x = (x0 + 4) as f32 * TILE;
+        g.player.y = fy as f32 * TILE - PH - 0.5;
+        g.player.vx = 0.0;
+        g.player.vy = 0.0;
+        g.player.on_ground = true;
+        g.player.invuln = 9999.0;
+        g.world.set(x0 + 6, fy - 1, WORKBENCH);
+        assert!(g.stations().contains(&"workbench"));
+        g.inv.add(&g.data, "corrupted_wood", 4);
+        g.inv.add(&g.data, "root_essence", 1);
+        g.inv.add(&g.data, "mushroom", 2);
+        let idx = g.data.recipes.iter().position(|r| r.out == "ancient_seed").expect("receita de invocação");
+        let recipe = g.data.recipes[idx].clone();
+        assert_eq!(recipe.unlock.as_deref(), Some("boss_kill"));
+        // antes de matar o chefe: bloqueada, não consome nada
+        assert!(!g.recipe_unlocked(&recipe));
+        assert!(g.recipe_lock_text(&recipe).unwrap().contains("Arauto das Raízes"));
+        let err = g.craft(idx).expect_err("receita deveria estar bloqueada");
+        assert!(err.contains("Arauto das Raízes"), "mensagem de bloqueio: {err}");
+        assert_eq!(g.inv.count("ancient_seed"), 0);
+        assert_eq!(g.inv.count("corrupted_wood"), 4);
+        assert_eq!(g.inv.count("root_essence"), 1);
+        assert_eq!(g.inv.count("mushroom"), 2);
+        // depois de derrotar o chefe uma vez: liberada e cria a Semente Antiga
+        g.stats.bosses_killed = 1;
+        assert!(g.recipe_unlocked(&recipe));
+        assert!(g.recipe_lock_text(&recipe).is_none());
+        assert!(g.craft(idx).is_ok(), "deveria criar a Semente Antiga");
+        assert_eq!(g.inv.count("ancient_seed"), 1);
+        assert_eq!(g.inv.count("corrupted_wood"), 0);
+        assert_eq!(g.inv.count("root_essence"), 0);
+        assert_eq!(g.inv.count("mushroom"), 0);
+        // e a semente criada pode ser usada no altar para invocar de novo
+        g.inv.add(&g.data, "ancient_seed", 0);
+        assert_eq!(g.inv.count("ancient_seed"), 1);
+        // outras receitas continuam liberadas desde o início
+        assert!(g.data.recipes.iter().filter(|r| r.out != "ancient_seed").all(|r| g.recipe_unlocked(r)));
+    }
+
+    #[test]
+    fn armaduras_tem_espacos_defesa_e_reduzem_dano() {
+        let mut g = new_game(2024);
+        g.npcs.clear();
+        g.enemies.clear();
+        let (x0, fy) = (60usize, 200usize);
+        carve_floor(&mut g, x0, 16, fy);
+        g.player.x = (x0 + 4) as f32 * TILE;
+        g.player.y = fy as f32 * TILE - PH - 0.5;
+        g.player.vx = 0.0;
+        g.player.vy = 0.0;
+        g.player.on_ground = true;
+        g.player.invuln = 0.0;
+        g.player.hp = 100.0;
+        g.world.set(x0 + 6, fy - 1, WORKBENCH);
+
+        // cada armadura só vai no espaço certo; acessório só nos dois de acessório
+        assert!(g.equip_fits("copper_helmet", 0));
+        assert!(g.equip_fits("copper_chestplate", 1));
+        assert!(g.equip_fits("copper_leggings", 2));
+        assert!(g.equip_fits("root_heart", 3));
+        assert!(g.equip_fits("root_heart", 4));
+        assert!(!g.equip_fits("copper_helmet", 1));
+        assert!(!g.equip_fits("copper_helmet", 3));
+        assert!(!g.equip_fits("root_heart", 0));
+        assert!(!g.equip_fits("copper_pickaxe", 3));
+        assert!(!g.equip_fits("wood", 0));
+        assert!(g.is_equippable("gold_chestplate"));
+        assert!(g.is_equippable("root_heart"));
+        assert!(!g.is_equippable("root_blade"));
+        assert_eq!(g.find_free_equip_slot("iron_helmet"), Some(0));
+        assert_eq!(g.find_free_equip_slot("root_heart"), Some(3));
+
+        // crafta o conjunto de cobre na bancada
+        g.inv.slots = vec![None; crate::inventory::SLOTS];
+        g.inv.add(&g.data, "copper_bar", 24);
+        for id in ["copper_helmet", "copper_chestplate", "copper_leggings"] {
+            let idx = g.data.recipes.iter().position(|r| r.out == id).unwrap_or_else(|| panic!("receita {id}"));
+            assert!(g.craft(idx).is_ok(), "craftar {id}");
+        }
+        assert_eq!(g.inv.count("copper_helmet"), 1);
+        assert_eq!(g.inv.count("copper_chestplate"), 1);
+        assert_eq!(g.inv.count("copper_leggings"), 1);
+        assert_eq!(g.inv.count("copper_bar"), 0);
+
+        // sem armadura: dano cheio
+        assert_eq!(g.armor_defense(), 0);
+        g.hurt(20, g.player.cx() - 10.0);
+        assert_eq!(g.player.hp, 80.0);
+        // conjunto de cobre: defesa 1 + 2 + 1 = 4
+        g.player.hp = 100.0;
+        g.player.invuln = 0.0;
+        g.player.equipment.set_slot(0, Some("copper_helmet".into()));
+        g.player.equipment.set_slot(1, Some("copper_chestplate".into()));
+        g.player.equipment.set_slot(2, Some("copper_leggings".into()));
+        assert_eq!(g.armor_defense(), 4);
+        g.hurt(20, g.player.cx() - 10.0);
+        assert_eq!(g.player.hp, 84.0, "dano 20 - defesa 4");
+        // dano mínimo de 1
+        g.player.invuln = 0.0;
+        g.player.hp = 50.0;
+        g.hurt(2, g.player.cx() - 10.0);
+        assert_eq!(g.player.hp, 49.0, "armadura forte não zera o dano");
+        // ferro: 2 + 4 + 2 = 8; ouro: 3 + 5 + 3 = 11
+        g.player.equipment.set_slot(0, Some("iron_helmet".into()));
+        g.player.equipment.set_slot(1, Some("iron_chestplate".into()));
+        g.player.equipment.set_slot(2, Some("iron_leggings".into()));
+        assert_eq!(g.armor_defense(), 8);
+        g.player.equipment.set_slot(0, Some("gold_helmet".into()));
+        g.player.equipment.set_slot(1, Some("gold_chestplate".into()));
+        g.player.equipment.set_slot(2, Some("gold_leggings".into()));
+        assert_eq!(g.armor_defense(), 11);
+        g.player.invuln = 0.0;
+        g.player.hp = 100.0;
+        g.hurt(20, g.player.cx() + 10.0);
+        assert_eq!(g.player.hp, 91.0, "dano 20 - defesa 11 = 9 (100 - 9 = 91)");
+        // dois espaços de acessório: ambos aceitam root_heart
+        g.player.equipment.set_slot(EQUIP_ACC1, Some("root_heart".into()));
+        assert!(g.player.equipment.has_accessory("root_heart"));
+        assert_eq!(g.find_free_equip_slot("root_heart"), Some(EQUIP_ACC2));
+        g.player.equipment.set_slot(EQUIP_ACC2, Some("root_heart".into()));
+        assert_eq!(g.find_free_equip_slot("root_heart"), None);
+        assert!(g.player.equipment.remove_accessory("root_heart"));
+        assert_eq!(g.find_free_equip_slot("root_heart"), Some(EQUIP_ACC1));
     }
 
     #[test]

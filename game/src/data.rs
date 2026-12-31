@@ -28,6 +28,12 @@ pub struct ItemDef {
     pub max_hp: i32,
     #[serde(default)]
     pub light: u8,
+    /// Espaço de armadura: "helmet", "chest" ou "legs" (itens kind = "armor").
+    #[serde(default)]
+    pub slot: Option<String>,
+    /// Defesa somada quando a armadura está equipada.
+    #[serde(default)]
+    pub defense: i32,
 }
 
 impl ItemDef {
@@ -55,6 +61,9 @@ pub struct RecipeDef {
     pub needs: Vec<NeedDef>,
     #[serde(default)]
     pub station: Option<String>,
+    /// Condição para liberar a receita (ex.: "boss_kill" depois de matar o chefe).
+    #[serde(default)]
+    pub unlock: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
@@ -153,6 +162,17 @@ impl Data {
                 return Err(format!("item duplicado no data.lua: {}", it.id));
             }
         }
+        for it in &raw.items {
+            if it.kind == "armor" {
+                let ok_slot = matches!(it.slot.as_deref(), Some("helmet" | "chest" | "legs"));
+                if !ok_slot {
+                    return Err(format!("armadura com slot inválido: {}", it.id));
+                }
+                if it.defense < 0 {
+                    return Err(format!("armadura com defesa negativa: {}", it.id));
+                }
+            }
+        }
         for r in &raw.recipes {
             if !index.contains_key(&r.out) {
                 return Err(format!("receita aponta para item inexistente: {}", r.out));
@@ -160,6 +180,11 @@ impl Data {
             for n in &r.needs {
                 if !index.contains_key(&n.item) {
                     return Err(format!("receita {} usa item inexistente: {}", r.out, n.item));
+                }
+            }
+            if let Some(u) = &r.unlock {
+                if u != "boss_kill" {
+                    return Err(format!("receita {} tem liberação desconhecida: {}", r.out, u));
                 }
             }
         }
@@ -243,8 +268,8 @@ mod tests {
     #[test]
     fn dados_carregam_e_sao_coerentes() {
         let d = Data::load().expect("data.lua deve carregar");
-        assert!(d.items.len() >= 36, "itens: {}", d.items.len());
-        assert!(d.recipes.len() >= 20, "receitas: {}", d.recipes.len());
+        assert!(d.items.len() >= 56, "itens: {}", d.items.len());
+        assert!(d.recipes.len() >= 35, "receitas: {}", d.recipes.len());
         assert_eq!(d.npcs.len(), 4);
         assert!(d.item("life_crystal").unwrap().max_hp == 20);
         assert_eq!(d.config.max_life, 400);
@@ -279,6 +304,32 @@ mod tests {
         for need in ["corrupted_wood", "root_essence", "root_core"] {
             assert!(blade_rec.needs.iter().any(|n| n.item == need), "falta {need} na Lâmina das Raízes");
         }
+        // armaduras: 3 peças por conjunto (capacete, peitoral, grevas) com defesa
+        for (prefix, station, defs) in [
+            ("copper", "workbench", [1, 2, 1]),
+            ("iron", "anvil", [2, 4, 2]),
+            ("gold", "anvil", [3, 5, 3]),
+        ] {
+            for (piece, slot, def) in [("helmet", "helmet", defs[0]), ("chestplate", "chest", defs[1]), ("leggings", "legs", defs[2])] {
+                let id = format!("{prefix}_{piece}");
+                let it = d.item(&id).unwrap_or_else(|| panic!("falta armadura {id}"));
+                assert_eq!(it.kind, "armor", "{id}");
+                assert_eq!(it.slot.as_deref(), Some(slot), "{id}");
+                assert_eq!(it.defense, def, "{id}");
+                assert_eq!(it.stack_max(), 1, "{id}");
+                let rec = d.recipes.iter().find(|r| r.out == id).unwrap_or_else(|| panic!("falta receita de {id}"));
+                assert_eq!(rec.station.as_deref(), Some(station), "{id}");
+                assert!(rec.needs.iter().all(|n| d.item(&n.item).is_some()), "{id}");
+            }
+        }
+        // receita do invocador do chefe: só libera depois de matar o chefe uma vez
+        let seed_rec = d.recipes.iter().find(|r| r.out == "ancient_seed").expect("receita da Semente Antiga");
+        assert_eq!(seed_rec.unlock.as_deref(), Some("boss_kill"));
+        assert_eq!(seed_rec.station.as_deref(), Some("workbench"));
+        for need in ["corrupted_wood", "root_essence", "mushroom"] {
+            assert!(seed_rec.needs.iter().any(|n| n.item == need), "falta {need} na Semente Antiga");
+        }
+        assert!(d.recipes.iter().filter(|r| r.out != "ancient_seed").all(|r| r.unlock.is_none()));
         // todo item "placeable" tem tile mapeável
         for it in &d.items {
             if it.is_placeable() {

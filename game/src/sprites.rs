@@ -1823,6 +1823,156 @@ fn seed_proj_sprite() -> Sprite {
     s
 }
 
+
+fn helmet_sprite(main: [u8; 4], hi: [u8; 4], dark: [u8; 4]) -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let edge = op(0x1a1418);
+    // cúpula do capacete
+    for y in 1..12i32 {
+        for x in 2..14i32 {
+            let dx = (x as f32 + 0.5 - 8.0) / 6.0;
+            let dy = (y as f32 + 0.5 - 7.0) / 6.2;
+            if dx * dx + dy * dy <= 1.0 && y < 10 {
+                let col = if dx * dx + dy * dy > 0.78 {
+                    edge
+                } else if dx < -0.25 && dy < -0.1 {
+                    hi
+                } else if dx > 0.3 {
+                    dark
+                } else {
+                    main
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // abertura do rosto (vazada) e protetores laterais
+    for y in 8..13i32 {
+        for x in 4..12i32 {
+            s.px[(y as u32 * 16 + x as u32) as usize] = [0, 0, 0, 0];
+        }
+    }
+    for y in 8..14i32 {
+        s.set(3, y, main);
+        s.set(2, y, edge);
+        s.set(12, y, dark);
+        s.set(13, y, edge);
+    }
+    // protetor nasal e crista
+    s.rect(7, 8, 2, 6, main);
+    s.vline(8, 8, 6, dark);
+    s.set(7, 8, hi);
+    s.set(7, 12, hi);
+    s.hline(6, 1, 4, hi);
+    s.set(7, 0, hi);
+    s.set(8, 0, main);
+    s.hline(3, 13, 2, dark);
+    s.hline(11, 13, 2, dark);
+    // detalhe no topo
+    s.set(9, 2, dark);
+    s.set(10, 3, dark);
+    s
+}
+
+fn chestplate_sprite(main: [u8; 4], hi: [u8; 4], dark: [u8; 4]) -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let edge = op(0x1a1418);
+    // ombros e tronco (mais largo no topo, afunilando na cintura)
+    for y in 2..15i32 {
+        let half = if y < 5 { 6.4 } else if y < 11 { 5.2 } else { 4.2 };
+        for x in 0..16i32 {
+            let dx = (x as f32 + 0.5 - 8.0).abs();
+            if dx <= half {
+                let col = if dx > half - 1.0 || y == 2 || y == 14 {
+                    edge
+                } else if dx < 1.6 && y < 6 {
+                    // gola em V
+                    [0, 0, 0, 0]
+                } else if dx < 1.0 && x < 8 {
+                    dark
+                } else if dx > half - 2.6 && x < 8 {
+                    hi
+                } else if dx > half - 2.2 {
+                    dark
+                } else {
+                    main
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // placas do peito e cinto
+    s.rect(2, 6, 5, 6, main);
+    s.rect(9, 6, 5, 6, dark);
+    s.vline(8, 5, 7, dark);
+    s.vline(2, 6, 6, edge);
+    s.vline(13, 6, 6, edge);
+    s.hline(3, 7, 3, hi);
+    s.hline(3, 9, 2, hi);
+    s.hline(4, 13, 8, dark);
+    s.set(7, 13, hi);
+    s.set(8, 13, hi);
+    // rebites
+    for (x, y) in [(4i32, 8i32), (11, 8), (4, 11), (11, 11)] {
+        s.set(x, y, hi);
+    }
+    s
+}
+
+fn leggings_sprite(main: [u8; 4], hi: [u8; 4], dark: [u8; 4]) -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let edge = op(0x1a1418);
+    // cintura
+    s.rect(3, 1, 10, 3, main);
+    s.hline(3, 1, 10, hi);
+    s.hline(3, 3, 10, dark);
+    s.vline(3, 1, 3, edge);
+    s.vline(12, 1, 3, edge);
+    s.set(7, 2, hi);
+    s.set(8, 2, hi);
+    // pernas
+    for y in 4..15i32 {
+        for x in 0..16i32 {
+            let left = (3..8).contains(&x);
+            let right = (8..13).contains(&x);
+            if !(left || right) {
+                continue;
+            }
+            // pequeno vão entre as pernas a partir da metade
+            if y >= 8 && (x == 7 || x == 8) {
+                continue;
+            }
+            let col = if x == 3 || x == 12 || (y >= 12 && (x == 7 || x == 8)) {
+                edge
+            } else if y >= 12 {
+                // botas
+                if x < 8 { hi } else { dark }
+            } else if x == 4 || (x == 9 && y < 11) {
+                hi
+            } else if x == 6 || x == 11 {
+                dark
+            } else {
+                main
+            };
+            s.set(x, y, col);
+        }
+    }
+    // joelheiras
+    s.set(5, 9, hi);
+    s.set(6, 9, hi);
+    s.set(9, 9, main);
+    s.set(10, 9, main);
+    s.set(5, 10, main);
+    s.set(10, 10, dark);
+    // sola das botas
+    s.hline(2, 15, 5, edge);
+    s.hline(9, 15, 5, edge);
+    s.set(2, 13, edge);
+    s.set(13, 13, edge);
+    s
+}
+
+
 // Itens --------------------------------------------------------------------------
 
 fn pickaxe_sprite(main: [u8; 4], hi: [u8; 4], dark: [u8; 4]) -> Sprite {
@@ -2398,6 +2548,11 @@ pub fn sprite_list() -> Vec<(String, Sprite)> {
     list.push(("item:root_heart".into(), root_heart_sprite()));
     list.push(("item:root_essence".into(), root_essence_sprite()));
     list.push(("item:root_blade".into(), sword_sprite(op(0x6a3a3a), op(0xe86a4a), op(0x2e181a), op(0xc9a23a))));
+    for (name, (main, hi, dark)) in [("copper", copper), ("iron", iron), ("gold", gold)] {
+        list.push((format!("item:{name}_helmet"), helmet_sprite(main, hi, dark)));
+        list.push((format!("item:{name}_chestplate"), chestplate_sprite(main, hi, dark)));
+        list.push((format!("item:{name}_leggings"), leggings_sprite(main, hi, dark)));
+    }
     list
 }
 
@@ -2559,6 +2714,11 @@ mod tests {
         for n in ["boss:root", "boss:root_mark", "boss:seed"] {
             let s = map.get(n).unwrap_or_else(|| panic!("faltou {n}"));
             assert!(s.px.iter().filter(|p| p[3] > 0).count() > 20, "{n} vazio");
+        }
+        for n in ["item:copper_helmet", "item:copper_chestplate", "item:copper_leggings", "item:iron_helmet", "item:iron_chestplate", "item:iron_leggings", "item:gold_helmet", "item:gold_chestplate", "item:gold_leggings"] {
+            let s = map.get(n).unwrap_or_else(|| panic!("faltou {n}"));
+            let opaque = s.px.iter().filter(|p| p[3] > 0).count();
+            assert!(opaque > 55, "{n} tem poucos pixels: {opaque}");
         }
         for n in ["item:ancient_seed", "item:root_core", "item:root_heart", "item:root_essence", "item:root_blade"] {
             let s = map.get(n).unwrap_or_else(|| panic!("faltou {n}"));

@@ -18,7 +18,7 @@ data.config = {
   target_fps = 60,
 }
 
--- kinds: block, torch, station, material, life, heal, pickaxe, sword, mirror, accessory
+-- kinds: block, torch, station, material, life, heal, pickaxe, sword, mirror, accessory, armor
 data.items = {
   -- blocos --------------------------------------------------------------
   { id = "dirt", name = "Terra", kind = "block", tile = "dirt", desc = "Bloco básico do subsolo." },
@@ -79,6 +79,26 @@ data.items = {
   { id = "molten_pickaxe", name = "Picareta Ígnea", kind = "pickaxe", power = 3.0, damage = 6, max_stack = 1,
     desc = "A melhor picareta: quebra tudo num instante." },
 
+  -- armaduras --------------------------------------------------------------
+  { id = "copper_helmet", name = "Capacete de Cobre", kind = "armor", slot = "helmet", defense = 1, max_stack = 1,
+    desc = "Armadura para a cabeça. Defesa +1. Equipe no espaço Capacete do inventário." },
+  { id = "copper_chestplate", name = "Peitoral de Cobre", kind = "armor", slot = "chest", defense = 2, max_stack = 1,
+    desc = "Armadura para o tronco. Defesa +2. Equipe no espaço Peitoral do inventário." },
+  { id = "copper_leggings", name = "Grevas de Cobre", kind = "armor", slot = "legs", defense = 1, max_stack = 1,
+    desc = "Armadura para as pernas. Defesa +1. Equipe no espaço Grevas do inventário." },
+  { id = "iron_helmet", name = "Capacete de Ferro", kind = "armor", slot = "helmet", defense = 2, max_stack = 1,
+    desc = "Armadura para a cabeça. Defesa +2. Equipe no espaço Capacete do inventário." },
+  { id = "iron_chestplate", name = "Peitoral de Ferro", kind = "armor", slot = "chest", defense = 4, max_stack = 1,
+    desc = "Armadura para o tronco. Defesa +4. Equipe no espaço Peitoral do inventário." },
+  { id = "iron_leggings", name = "Grevas de Ferro", kind = "armor", slot = "legs", defense = 2, max_stack = 1,
+    desc = "Armadura para as pernas. Defesa +2. Equipe no espaço Grevas do inventário." },
+  { id = "gold_helmet", name = "Capacete de Ouro", kind = "armor", slot = "helmet", defense = 3, max_stack = 1,
+    desc = "Armadura para a cabeça. Defesa +3. Equipe no espaço Capacete do inventário." },
+  { id = "gold_chestplate", name = "Peitoral de Ouro", kind = "armor", slot = "chest", defense = 5, max_stack = 1,
+    desc = "Armadura para o tronco. Defesa +5. Equipe no espaço Peitoral do inventário." },
+  { id = "gold_leggings", name = "Grevas de Ouro", kind = "armor", slot = "legs", defense = 3, max_stack = 1,
+    desc = "Armadura para as pernas. Defesa +3. Equipe no espaço Grevas do inventário." },
+
   -- armas -----------------------------------------------------------------
   { id = "wood_sword", name = "Espada de Madeira", kind = "sword", damage = 5, max_stack = 1, desc = "Melhor que nada." },
   { id = "copper_sword", name = "Espada de Cobre", kind = "sword", damage = 8, max_stack = 1, desc = "Uma companheira leal." },
@@ -89,6 +109,7 @@ data.items = {
 }
 
 -- Receitas: needs = { { item, count }, ... }; station = nil | "workbench" | "furnace" | "anvil"
+-- unlock = "boss_kill": só aparece depois de derrotar O Arauto das Raízes pela primeira vez
 data.recipes = {
   { out = "planks", count = 2, needs = { { item = "wood", count = 1 } } },
   { out = "torch", count = 3, needs = { { item = "wood", count = 1 }, { item = "gel", count = 1 } } },
@@ -114,6 +135,16 @@ data.recipes = {
   { out = "gold_sword", count = 1, needs = { { item = "gold_bar", count = 10 } }, station = "anvil" },
   { out = "molten_pickaxe", count = 1, needs = { { item = "hellstone_bar", count = 14 } }, station = "anvil" },
   { out = "molten_sword", count = 1, needs = { { item = "hellstone_bar", count = 12 } }, station = "anvil" },
+  { out = "copper_helmet", count = 1, needs = { { item = "copper_bar", count = 6 } }, station = "workbench" },
+  { out = "copper_chestplate", count = 1, needs = { { item = "copper_bar", count = 10 } }, station = "workbench" },
+  { out = "copper_leggings", count = 1, needs = { { item = "copper_bar", count = 8 } }, station = "workbench" },
+  { out = "iron_helmet", count = 1, needs = { { item = "iron_bar", count = 8 } }, station = "anvil" },
+  { out = "iron_chestplate", count = 1, needs = { { item = "iron_bar", count = 12 } }, station = "anvil" },
+  { out = "iron_leggings", count = 1, needs = { { item = "iron_bar", count = 10 } }, station = "anvil" },
+  { out = "gold_helmet", count = 1, needs = { { item = "gold_bar", count = 8 } }, station = "anvil" },
+  { out = "gold_chestplate", count = 1, needs = { { item = "gold_bar", count = 12 } }, station = "anvil" },
+  { out = "gold_leggings", count = 1, needs = { { item = "gold_bar", count = 10 } }, station = "anvil" },
+  { out = "ancient_seed", count = 1, needs = { { item = "corrupted_wood", count = 4 }, { item = "root_essence", count = 1 }, { item = "mushroom", count = 2 } }, station = "workbench", unlock = "boss_kill" },
   { out = "root_blade", count = 1, needs = { { item = "corrupted_wood", count = 6 }, { item = "root_essence", count = 2 }, { item = "root_core", count = 1 } }, station = "workbench" },
 }
 
@@ -194,6 +225,7 @@ data.strings = {
   craft_none = "Nenhuma receita disponível com os itens atuais.",
   craft_hint = "Clique para criar. Receitas exigem estações por perto.",
   craft_station = "Precisa de",
+  craft_locked_boss = "Derrote O Arauto das Raízes uma vez",
   dialog_close = "Fechar (E)",
   pause_title = "Jogo pausado",
   pause_resume = "Continuar",
