@@ -2807,7 +2807,7 @@ mod tests {
         g.player.swing_dir = 1;
         g.player.swing_t = SWING_TIME;
         g.player.swing_id = g.player.swing_id.wrapping_add(1);
-        g.resolve_swing(14);
+        g.resolve_swing(35);
         assert!(g.boss.is_none(), "o chefe deveria ter sido derrotado");
         assert_eq!(g.stats.bosses_killed, 1);
         assert!(g.boss_projs.is_empty());

@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(heart.stack_max(), 1);
         let blade = d.item("root_blade").expect("arma especial do chefe");
         assert_eq!(blade.kind, "sword");
-        assert!(blade.damage >= 10);
+        assert_eq!(blade.damage, 35, "Lâmina das Raízes com 35 de dano");
         let blade_rec = d.recipes.iter().find(|r| r.out == "root_blade").expect("receita da Lâmina das Raízes");
         assert_eq!(blade_rec.station.as_deref(), Some("workbench"));
         for need in ["corrupted_wood", "root_essence", "root_core"] {

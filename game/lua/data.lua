@@ -85,7 +85,7 @@ data.items = {
   { id = "iron_sword", name = "Espada de Ferro", kind = "sword", damage = 13, max_stack = 1, desc = "Corta slimes e zumbis com facilidade." },
   { id = "gold_sword", name = "Espada de Ouro", kind = "sword", damage = 17, max_stack = 1, desc = "Leve, brilhante e afiada." },
   { id = "molten_sword", name = "Espada Ígnea", kind = "sword", damage = 25, max_stack = 1, desc = "Forjada no fogo do Inferno." },
-  { id = "root_blade", name = "Lâmina das Raízes", kind = "sword", damage = 14, max_stack = 1, desc = "Arma especial forjada com Madeira Corrompida, Essência de Raiz e Núcleo de Raiz." },
+  { id = "root_blade", name = "Lâmina das Raízes", kind = "sword", damage = 35, max_stack = 1, desc = "Arma especial forjada com Madeira Corrompida, Essência de Raiz e Núcleo de Raiz." },
 }
 
 -- Receitas: needs = { { item, count }, ... }; station = nil | "workbench" | "furnace" | "anvil"
