@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.5** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.6** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.3.5
+## O jogo — Mortalha 0.3.6
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
@@ -21,7 +21,7 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 - **Explorar** um mundo de 1000 x 480 blocos com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios).
 - **Blocos pequenos, no estilo Terraria**: o personagem tem cerca de 1,2 x 2,6 blocos de altura, então a tela mostra uns 51 x 32 blocos e as construções, cavernas e árvores ficam na proporção do Terraria.
 - **Novo personagem e animações**: o herói agora é um esqueleto encapuzado de capuz roxo e olhos vermelhos (baseado no ícone do jogo), com sprites próprios para ficar parado (piscando), andar (4 quadros), pular, cair, atacar com espada (2 quadros) e minerar com picareta (2 quadros) — o braço e a ferramenta acompanham o movimento.
-- **Botão de Skins (novo)**: no menu principal e na pausa, o botão **Skins** abre a tela de escolha de aparência do personagem. Já vem com o **Esqueleto Encapuzado** (animado) e a **Fanta Sombria** (guerreiro de mantos roxos e detalhes dourados, do pacote `A_distinctive_dark_fanta`), e skins de imagem única ganham animação procedural (balanço ao andar, inclinação ao pular/cair, impulso ao atacar e ao minerar). Para adicionar outras, é só apontar para um `.zip` de export de personagem (com `Idle/rotations/east.png`), um `.png` único com fundo transparente virado para a direita (ou uma pasta), digitar o caminho ou arrastar e soltar o arquivo na janela; também tem o botão **Abrir pasta de skins**.
+- **Botão de Skins (novo)**: no menu principal e na pausa, o botão **Skins** abre a tela de escolha de aparência do personagem. Já vem com o **Esqueleto Encapuzado** (animado) e a **Fanta Sombria** (guerreiro de mantos roxos e detalhes dourados, do pacote `A_distinctive_dark_fanta`), que agora tem **corrida própria de 8 quadros para a direita e para a esquerda** (quadros de `Idle_v3_full_sprinting_east.gif`; para a esquerda o jogo espelha) — parado, pulo, ataque e mineração usam a imagem original com animação procedural. Também dá para aplicar um `.gif` de corrida em qualquer skin de imagem: na tela de Skins, escolha o `.gif` no campo de arquivo (ex.: `Idle_v3_full_sprinting_east.gif`); arquivos com `west` no nome são espelhados automaticamente. Para adicionar skins novas, é só apontar para um `.zip` de export de personagem (com `Idle/rotations/east.png`), um `.png` único com fundo transparente virado para a direita (ou uma pasta), digitar o caminho ou arrastar e soltar o arquivo na janela; também tem o botão **Abrir pasta de skins**.
 - **Móveis atravessáveis (estilo Terraria)**: baú, bancada de trabalho, fornalha e bigorna podem ser atravessados andando na horizontal e só bloqueiam quando você cai ou fica em cima deles — dá para andar por dentro e subir em cima.
 - **Baús craftáveis e com estoque**: dá para criar um baú na bancada (8 tábuas + 2 barras de ferro), colocar no mundo com o botão direito e, com E, abrir a tela do baú para guardar e pegar itens com a mesma movimentação livre do inventário (tem botão "Pegar tudo"). Quebrar o baú devolve o item baú e o conteúdo. Os baús espalhados pelo mundo também abrem nessa tela.
 - **Árvores de verdade**: o tronco **não é sólido** — dá para passar na frente das árvores sem quebrar nada. Cavar a base do tronco derruba a árvore inteira (todos os troncos viram madeira e a copa de folhas some). O bloco de madeira colocado pelo jogador continua sólido, como no Terraria.
@@ -236,7 +236,7 @@ Pré-requisito: um token do GitHub com permissão **Contents: Read and write** n
 tools/publish.sh check                         # confere repo, versão e token
 tools/build_windows.sh                         # (opcional) compila jogo + launcher para Windows
 tools/publish.sh launcher                      # publica launcher-v<versão> (Linux e, se houver, Windows)
-tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.5" --notes notas.md
+tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.6" --notes notas.md
 ```
 
 O comando `game` compila o launcher (Linux), empacota `<pasta-linux>` (que precisa conter `mortalha`), e com `--windows` empacota também `dist/windows-stage` (que precisa conter `mortalha.exe`, gerado por `tools/build_windows.sh`) em `mortalha-windows-x64.zip`. O `manifest.json` sai com os hashes das duas plataformas e a release `v<versão>` recebe os dois pacotes e os dois launchers. Para lançar uma atualização, basta aumentar a versão — quem já tem o launcher (em qualquer sistema) recebe o aviso e instala com um clique.

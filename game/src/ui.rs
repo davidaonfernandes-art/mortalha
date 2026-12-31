@@ -1511,9 +1511,15 @@ pub fn draw_skins(
                                             ui.label(RichText::new(&sk.desc).font(f_medium(12.5)).color(MUTED));
                                             ui.add_space(2.0);
                                             let anim = if sk.sprite.is_none() {
-                                                "12 quadros próprios: parado, andar, pular, cair, espada e picareta."
+                                                if sk.run.is_empty() {
+                                                    "12 quadros próprios: parado, andar, pular, cair, espada e picareta.".to_string()
+                                                } else {
+                                                    format!("12 quadros animados + {} quadros próprios de corrida.", sk.run.len())
+                                                }
+                                            } else if !sk.run.is_empty() {
+                                                format!("Imagem parada + {} quadros próprios de corrida (direita e esquerda) e animação procedural no resto.", sk.run.len())
                                             } else {
-                                                "Imagem única com animação procedural (balanço, impulso e inclinação)."
+                                                "Imagem única com animação procedural (balanço, impulso e inclinação). Envie um .gif para ter corrida própria.".to_string()
                                             };
                                             ui.label(RichText::new(anim).font(f_text(12.0)).color(FAINT));
                                         });
@@ -1550,9 +1556,11 @@ pub fn draw_skins(
                     ui.add_space(4.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    ui.label(RichText::new("ADICIONAR SKIN").font(f_semi(13.0)).color(GOLD));
+                    ui.label(RichText::new("ADICIONAR SKIN OU CORRIDA (.GIF)").font(f_semi(13.0)).color(GOLD));
                     ui.add_space(4.0);
                     let mut import_now = false;
+                    let path_clean = st.path_input.trim().trim_matches('"').trim().to_ascii_lowercase();
+                    let is_gif = path_clean.ends_with(".gif");
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Arquivo").font(f_semi(12.5)).color(MUTED));
                         let r1 = Frame::new()
@@ -1598,7 +1606,9 @@ pub fn draw_skins(
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if styled_button(ui, "Adicionar skin", true, vec2(160.0, 38.0), f_title_semi(15.5)).clicked() || import_now {
+                        let add_label = if is_gif { "Aplicar corrida (.gif)" } else { "Adicionar skin" };
+                        let add_w = if is_gif { 196.0 } else { 160.0 };
+                        if styled_button(ui, add_label, true, vec2(add_w, 38.0), f_title_semi(15.5)).clicked() || import_now {
                             action = SkinsAction::Import { path: st.path_input.clone(), name: st.name_input.clone() };
                         }
                         ui.add_space(6.0);
@@ -1609,12 +1619,13 @@ pub fn draw_skins(
                         let hint = if hovering_file {
                             RichText::new("Solte o arquivo aqui para adicionar!").font(f_semi(12.5)).color(GOLD_BRIGHT)
                         } else {
-                            RichText::new("ou arraste e solte um .zip/.png na janela").font(f_text(12.0)).color(FAINT)
+                            RichText::new("ou arraste e solte .zip/.png (skin) ou .gif (corrida)").font(f_text(12.0)).color(FAINT)
                         };
                         ui.label(hint);
                     });
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Aceita .zip de export de personagem (Idle/rotations/east.png), .png único transparente virado para a direita, ou uma pasta.").font(f_text(11.5)).color(FAINT));
+                    ui.label(RichText::new("Skin: .zip de export de personagem (Idle/rotations/east.png), .png transparente virado para a direita ou pasta.").font(f_text(11.5)).color(FAINT));
+                    ui.label(RichText::new("Corrida: .gif (ex.: ..._east.gif) — aplica os quadros na skin em uso; arquivos com \"west\" no nome são espelhados.").font(f_text(11.5)).color(FAINT));
                     ui.label(RichText::new(format!("Pasta de skins: {}", skins.dir.display())).font(f_text(11.5)).color(FAINT));
                     if let Some(err) = &st.error {
                         ui.add_space(4.0);

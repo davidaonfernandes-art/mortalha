@@ -441,9 +441,9 @@ pub fn draw_world(
             tint = Color32::from_rgba_unmultiplied(255, 255, 255, 120);
         }
         if skin.sprite.is_some() {
-            // skin estática (ex.: Fanta Sombria): balanço, impulso e inclinação
-            // calculados a partir da ação do jogador
-            draw_static_skin(painter, atlas, cam, rect, p, &skin.atlas_key(), scale, t, tint);
+            // skin de imagem: corrida com quadros próprios (se houver) ou
+            // balanço, impulso e inclinação calculados a partir da ação
+            draw_static_skin(painter, atlas, cam, rect, p, skin, scale, t, tint);
         } else {
             // quadro conforme a ação: parado (piscando), andando (4), pulando,
             // caindo, ataque de espada (2) ou mineração com picareta (2)
@@ -560,13 +560,36 @@ fn draw_static_skin(
     cam: &Camera,
     rect: Rect,
     p: &crate::game::Player,
-    key: &str,
+    skin: &crate::skins::Skin,
     scale: f32,
     t: f32,
     tint: Color32,
 ) {
-    let uv = atlas.get(key);
-    let (sw, sh) = atlas.size_of(key);
+    // corrida com quadros próprios (ex.: Fanta Sombria): alterna os quadros
+    // enquanto anda no chão; para a esquerda basta espelhar o mesmo quadro
+    if !skin.run.is_empty() && p.on_ground && p.vx.abs() > 18.0 && p.swing_t <= 0.0 && p.mining.is_none() {
+        let n = skin.run.len();
+        let idx = ((p.anim * 11.0).floor() as i32).rem_euclid(n as i32) as usize;
+        let key = skin.run_key(idx);
+        let uv = atlas.get(&key);
+        let (rsw, rsh) = atlas.size_of(&key);
+        let (_, ish) = atlas.size_of(&skin.atlas_key());
+        if rsw > 0.0 && rsh > 0.0 && ish > 0.0 {
+            let target_h = 27.0 * scale * (rsh / ish);
+            let target_w = target_h * (rsw / rsh);
+            let feet = cam.to_screen(rect, p.cx(), p.feet());
+            let r = Rect::from_min_size(
+                pos2(feet.x - target_w * 0.5, feet.y - target_h),
+                egui::vec2(target_w, target_h),
+            );
+            draw_uv(painter, atlas, uv, r, tint, p.facing < 0);
+            return;
+        }
+    }
+
+    let key = skin.atlas_key();
+    let uv = atlas.get(&key);
+    let (sw, sh) = atlas.size_of(&key);
     if sw <= 0.0 || sh <= 0.0 {
         return;
     }

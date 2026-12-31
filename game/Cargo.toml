@@ -1,6 +1,6 @@
 [package]
 name = "mortalha"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 description = "Mortalha — jogo de aventura e sobrevivência 2D em pixel art (Rust + Lua)"
 license = "MIT"
@@ -16,7 +16,7 @@ mlua = { version = "0.12.3", features = ["lua54", "vendored", "serialize"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 
 [dev-dependencies]
 tempfile = "3"

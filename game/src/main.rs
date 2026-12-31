@@ -1257,20 +1257,32 @@ impl App {
                     self.skins_ui.info = None;
                 }
             },
-            SkinsAction::Import { path, name } => match self.skins.import_from_input(&path, &name) {
-                Ok(msg) => {
-                    self.rebuild_atlas(ctx);
-                    self.skins_ui.error = None;
-                    self.skins_ui.info = Some(msg);
-                    self.skins_ui.path_input.clear();
-                    self.skins_ui.name_input.clear();
-                    self.skins_ui.confirm_remove = None;
+            SkinsAction::Import { path, name } => {
+                // .gif = animação de corrida aplicada à skin em uso;
+                // .zip/.png/pasta = skin nova
+                let clean = path.trim().trim_matches('"').trim();
+                let is_gif = clean.to_ascii_lowercase().ends_with(".gif");
+                let result = if is_gif {
+                    let active = self.skins.active.clone();
+                    self.skins.apply_run_gif(&active, &path)
+                } else {
+                    self.skins.import_from_input(&path, &name)
+                };
+                match result {
+                    Ok(msg) => {
+                        self.rebuild_atlas(ctx);
+                        self.skins_ui.error = None;
+                        self.skins_ui.info = Some(msg);
+                        self.skins_ui.path_input.clear();
+                        self.skins_ui.name_input.clear();
+                        self.skins_ui.confirm_remove = None;
+                    }
+                    Err(e) => {
+                        self.skins_ui.error = Some(e);
+                        self.skins_ui.info = None;
+                    }
                 }
-                Err(e) => {
-                    self.skins_ui.error = Some(e);
-                    self.skins_ui.info = None;
-                }
-            },
+            }
             SkinsAction::Remove(id) => {
                 self.skins_ui.confirm_remove = None;
                 match self.skins.remove(&id) {

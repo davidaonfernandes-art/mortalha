@@ -1,7 +1,8 @@
 //! Skins do jogador.
 //!
 //! O jogo traz duas skins embutidas — o esqueleto encapuzado (12 quadros
-//! animados) e a "Fanta Sombria" (imagem única animada por código) — e aceita
+//! animados) e a "Fanta Sombria" (imagem única animada por código, com 8
+//! quadros próprios de corrida para a direita e para a esquerda) — e aceita
 //! skins novas importadas pela tela de Skins a partir de:
 //!
 //! - um `.zip` de export de personagem (ex.: PixelLab) com `.../east.png`
@@ -10,7 +11,9 @@
 //! - uma pasta com os arquivos acima.
 //!
 //! Cada skin importada fica em `<pasta de save>/skins/<id>/` com `skin.json`
-//! e `sprite.png`; a skin ativa é guardada em `skins/active.txt`.
+//! e `sprite.png`; a skin ativa é guardada em `skins/active.txt`. A animação de
+//! corrida (opcional) é um `.gif` aplicado à skin ativa e guardado em
+//! `skins/run/<id>/run_0.png`, `run_1.png`...
 
 use crate::sprites::Sprite;
 use flate2::read::DeflateDecoder;
@@ -21,6 +24,16 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SKIN: &str = "skeleton";
 const FANTA_PNG: &[u8] = include_bytes!("../assets/skins/fanta_sombria.png");
+const FANTA_RUN: [&[u8]; 8] = [
+    include_bytes!("../assets/skins/fanta_run_0.png"),
+    include_bytes!("../assets/skins/fanta_run_1.png"),
+    include_bytes!("../assets/skins/fanta_run_2.png"),
+    include_bytes!("../assets/skins/fanta_run_3.png"),
+    include_bytes!("../assets/skins/fanta_run_4.png"),
+    include_bytes!("../assets/skins/fanta_run_5.png"),
+    include_bytes!("../assets/skins/fanta_run_6.png"),
+    include_bytes!("../assets/skins/fanta_run_7.png"),
+];
 
 #[derive(Clone)]
 pub struct Skin {
@@ -30,6 +43,9 @@ pub struct Skin {
     pub builtin: bool,
     /// `None` = esqueleto animado (usa os 12 quadros `player:*` do atlas).
     pub sprite: Option<Sprite>,
+    /// Quadros próprios de corrida (virados para a direita; o jogo espelha
+    /// para a esquerda). Vazio = corrida procedural sobre a imagem parada.
+    pub run: Vec<Sprite>,
 }
 
 impl Skin {
@@ -40,6 +56,11 @@ impl Skin {
         } else {
             crate::sprites::PLAYER_KEYS[0].to_string()
         }
+    }
+
+    /// Chave do quadro `i` da corrida no atlas.
+    pub fn run_key(&self, i: usize) -> String {
+        format!("skin:{}:run{}", self.id, i)
     }
 }
 
@@ -137,11 +158,20 @@ impl Skins {
                     desc,
                     builtin: false,
                     sprite: Some(sprite),
+                    run: Vec::new(),
                 });
             }
         }
         imported.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         list.extend(imported);
+
+        // corrida própria (embutida ou aplicada depois com um .gif)
+        for sk in &mut list {
+            let frames = load_run_frames(&dir.join("run").join(&sk.id));
+            if !frames.is_empty() {
+                sk.run = frames;
+            }
+        }
 
         let saved = fs::read_to_string(dir.join("active.txt")).unwrap_or_default();
         let saved = saved.trim().to_string();
@@ -155,10 +185,16 @@ impl Skins {
 
     /// Sprites das skins estáticas para entrar no atlas.
     pub fn atlas_sprites(&self) -> Vec<(String, Sprite)> {
-        self.list
-            .iter()
-            .filter_map(|s| s.sprite.as_ref().map(|sp| (s.atlas_key(), sp.clone())))
-            .collect()
+        let mut out = Vec::new();
+        for s in &self.list {
+            if let Some(sp) = &s.sprite {
+                out.push((s.atlas_key(), sp.clone()));
+            }
+            for (i, fr) in s.run.iter().enumerate() {
+                out.push((s.run_key(i), fr.clone()));
+            }
+        }
+        out
     }
 
     pub fn active_skin(&self) -> &Skin {
@@ -261,6 +297,7 @@ impl Skins {
             desc,
             builtin: false,
             sprite: Some(sprite),
+            run: Vec::new(),
         };
         // mantém embutidas primeiro e importadas ordenadas por nome
         let builtins = self.list.iter().filter(|s| s.builtin).cloned().collect::<Vec<_>>();
@@ -272,6 +309,55 @@ impl Skins {
 
         self.set_active(&id)?;
         Ok(format!("Skin \"{name}\" adicionada e ativada!"))
+    }
+
+    /// Aplica um `.gif` de corrida à skin indicada (normalmente a skin em uso).
+    /// Se o nome do arquivo tiver "west", os quadros são espelhados na hora;
+    /// o jogo desenha a corrida para a direita e espelha para a esquerda.
+    pub fn apply_run_gif(&mut self, skin_id: &str, path_text: &str) -> Result<String, String> {
+        if path_text.trim().is_empty() {
+            return Err("digite o caminho do arquivo .gif de corrida".into());
+        }
+        let path = expand_path(path_text);
+        if !path.is_file() {
+            return Err(format!("arquivo .gif não encontrado: {}", path.display()));
+        }
+        let Some(skin) = self.list.iter().find(|s| s.id == skin_id) else {
+            return Err("skin não encontrada".into());
+        };
+        if skin.sprite.is_none() {
+            return Err(format!(
+                "\"{}\" já tem animação própria (12 quadros). Escolha outra skin, como a Fanta Sombria, para aplicar uma corrida em .gif.",
+                skin.name
+            ));
+        }
+        let skin_name = skin.name.clone();
+        let bytes = fs::read(&path).map_err(|e| format!("não consegui ler {}: {e}", path.display()))?;
+        let frames = decode_gif_frames(&bytes)?;
+        let fname = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let flipped = fname.contains("west") || fname.contains("_w.") || fname.contains("-w.");
+        let run = normalize_run_frames(frames, flipped)?;
+        let n = run.len();
+
+        let rdir = self.dir.join("run").join(skin_id);
+        if rdir.exists() {
+            fs::remove_dir_all(&rdir).map_err(|e| format!("não consegui apagar a corrida antiga: {e}"))?;
+        }
+        fs::create_dir_all(&rdir).map_err(|e| format!("não consegui criar a pasta da corrida: {e}"))?;
+        for (i, sp) in run.iter().enumerate() {
+            let png = encode_png(sp)?;
+            fs::write(rdir.join(format!("run_{i}.png")), png)
+                .map_err(|e| format!("não consegui salvar o quadro {i} da corrida: {e}"))?;
+        }
+        if let Some(sk) = self.list.iter_mut().find(|s| s.id == skin_id) {
+            sk.run = run;
+        }
+        Ok(format!(
+            "Corrida de {n} quadros aplicada em \"{skin_name}\" (direita e esquerda)."
+        ))
     }
 
     /// Remove uma skin importada. Skins embutidas não podem ser removidas.
@@ -286,6 +372,10 @@ impl Skins {
         let dir = self.dir.join(id);
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("não consegui apagar a skin: {e}"))?;
+        }
+        let rdir = self.dir.join("run").join(id);
+        if rdir.exists() {
+            let _ = fs::remove_dir_all(&rdir);
         }
         self.list.remove(pos);
         if self.active == id {
@@ -316,17 +406,23 @@ fn builtin_skeleton() -> Skin {
         desc: "A skin padrão do Mortalha: capuz roxo, olhos vermelhos e 12 quadros animados.".into(),
         builtin: true,
         sprite: None,
+        run: Vec::new(),
     }
 }
 
 fn builtin_fanta() -> Skin {
     let sprite = decode_sprite(FANTA_PNG).expect("sprite embutido da Fanta Sombria");
+    let run = FANTA_RUN
+        .iter()
+        .map(|b| decode_png_raw(b).expect("quadro de corrida embutido da Fanta Sombria"))
+        .collect();
     Skin {
         id: "fanta_sombria".into(),
         name: "Fanta Sombria".into(),
         desc: "Guerreiro encapuzado de mantos roxos e ornamentos dourados, do pacote A_distinctive_dark_fanta.".into(),
         builtin: true,
         sprite: Some(sprite),
+        run,
     }
 }
 
@@ -359,12 +455,7 @@ pub fn decode_sprite(bytes: &[u8]) -> Result<Sprite, String> {
     }
     let cw = max_x - min_x + 1;
     let ch = max_y - min_y + 1;
-    let mut crop = image::RgbaImage::new(cw, ch);
-    for y in 0..ch {
-        for x in 0..cw {
-            *crop.get_pixel_mut(x, y) = *rgba.get_pixel(min_x + x, min_y + y);
-        }
-    }
+    let crop = image::imageops::crop_imm(&rgba, min_x, min_y, cw, ch).to_image();
     const MAX_H: u32 = 72;
     let crop = if ch > MAX_H {
         let nw = ((cw as f32) * (MAX_H as f32 / ch as f32)).round().max(1.0) as u32;
@@ -372,9 +463,20 @@ pub fn decode_sprite(bytes: &[u8]) -> Result<Sprite, String> {
     } else {
         crop
     };
-    let (sw, sh) = crop.dimensions();
-    let mut px = Vec::with_capacity((sw * sh) as usize);
-    for p in crop.pixels() {
+    Ok(rgba_to_sprite(&crop))
+}
+
+/// Decodifica um PNG sem recortar (usado nos quadros de corrida, que já são
+/// guardados com o mesmo enquadramento).
+fn decode_png_raw(bytes: &[u8]) -> Result<Sprite, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("imagem inválida: {e}"))?;
+    Ok(rgba_to_sprite(&img.to_rgba8()))
+}
+
+fn rgba_to_sprite(img: &image::RgbaImage) -> Sprite {
+    let (w, h) = img.dimensions();
+    let mut px = Vec::with_capacity((w * h) as usize);
+    for p in img.pixels() {
         let c = p.0;
         if c[3] <= 8 {
             px.push([0, 0, 0, 0]);
@@ -382,7 +484,7 @@ pub fn decode_sprite(bytes: &[u8]) -> Result<Sprite, String> {
             px.push(c);
         }
     }
-    Ok(Sprite { w: sw, h: sh, px })
+    Sprite { w, h, px }
 }
 
 fn encode_png(sp: &Sprite) -> Result<Vec<u8>, String> {
@@ -393,6 +495,105 @@ fn encode_png(sp: &Sprite) -> Result<Vec<u8>, String> {
         .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
         .map_err(|e| format!("falha ao salvar png: {e}"))?;
     Ok(buf)
+}
+
+/// Lê os quadros de um GIF animado (já compostos no canvas inteiro).
+fn decode_gif_frames(bytes: &[u8]) -> Result<Vec<image::RgbaImage>, String> {
+    use image::AnimationDecoder;
+    let dec = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+        .map_err(|e| format!("gif inválido: {e}"))?;
+    let frames = dec
+        .into_frames()
+        .collect_frames()
+        .map_err(|e| format!("não consegui ler os quadros do gif: {e}"))?;
+    if frames.is_empty() {
+        return Err("o gif não tem quadros".into());
+    }
+    const MAX_FRAMES: usize = 24;
+    Ok(frames.into_iter().take(MAX_FRAMES).map(|f| f.into_buffer()).collect())
+}
+
+/// Recorta todos os quadros do gif pela mesma caixa (mantendo o quique da
+/// corrida) e, se preciso, espelha e reduz para caber no personagem.
+fn normalize_run_frames(mut frames: Vec<image::RgbaImage>, flip: bool) -> Result<Vec<Sprite>, String> {
+    if flip {
+        frames = frames.iter().map(image::imageops::flip_horizontal).collect();
+    }
+    let (w, h) = frames[0].dimensions();
+    if frames.iter().any(|f| f.dimensions() != (w, h)) {
+        let mut fixed = Vec::with_capacity(frames.len());
+        for f in frames {
+            let mut c = image::RgbaImage::new(w, h);
+            image::imageops::overlay(&mut c, &f, 0, 0);
+            fixed.push(c);
+        }
+        frames = fixed;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    let mut found = false;
+    for f in &frames {
+        for y in 0..h {
+            for x in 0..w {
+                if f.get_pixel(x, y)[3] > 8 {
+                    found = true;
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+    }
+    if !found {
+        return Err("o gif é todo transparente (precisa de fundo transparente com o personagem)".into());
+    }
+    let (cw, ch) = (max_x - min_x + 1, max_y - min_y + 1);
+    const MAX_H: u32 = 80;
+    let (sw, sh) = if ch > MAX_H {
+        let nw = ((cw as f32) * (MAX_H as f32 / ch as f32)).round().max(1.0) as u32;
+        (nw, MAX_H)
+    } else {
+        (cw, ch)
+    };
+    let mut out = Vec::with_capacity(frames.len());
+    for f in &frames {
+        let crop = image::imageops::crop_imm(f, min_x, min_y, cw, ch).to_image();
+        let img = if ch > MAX_H {
+            image::imageops::resize(&crop, sw, sh, image::imageops::FilterType::Triangle)
+        } else {
+            crop
+        };
+        out.push(rgba_to_sprite(&img));
+    }
+    Ok(out)
+}
+
+/// Carrega `run_0.png`, `run_1.png`... de uma pasta de corrida.
+fn load_run_frames(dir: &Path) -> Vec<Sprite> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(usize, PathBuf)> = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(rest) = name.strip_prefix("run_").and_then(|r| r.strip_suffix(".png")) else {
+            continue;
+        };
+        let Ok(n) = rest.parse::<usize>() else { continue };
+        items.push((n, e.path()));
+    }
+    items.sort_by_key(|(n, _)| *n);
+    let mut out = Vec::new();
+    for (_, p) in items.into_iter().take(24) {
+        let Ok(bytes) = fs::read(&p) else {
+            return Vec::new();
+        };
+        match decode_png_raw(&bytes) {
+            Ok(sp) => out.push(sp),
+            Err(_) => return Vec::new(),
+        }
+    }
+    out
 }
 
 // Nomes --------------------------------------------------------------------------
@@ -668,7 +869,20 @@ mod tests {
         assert!(sp.w >= 20 && sp.h >= 40, "tamanho inesperado: {}x{}", sp.w, sp.h);
         let opaque = sp.px.iter().filter(|p| p[3] > 0).count();
         assert!(opaque > 300, "poucos pixels opacos: {opaque}");
-        assert_eq!(s.atlas_sprites().len(), 1);
+        // 8 quadros próprios de corrida (direita; a esquerda é espelhada)
+        assert_eq!(fanta.run.len(), 8);
+        let (rw, rh) = (fanta.run[0].w, fanta.run[0].h);
+        assert_eq!((rw, rh), (61, 58));
+        for (i, fr) in fanta.run.iter().enumerate() {
+            assert_eq!((fr.w, fr.h), (rw, rh), "quadro {i} com tamanho diferente");
+            let op = fr.px.iter().filter(|p| p[3] > 0).count();
+            assert!(op > 200, "quadro {i} de corrida com poucos pixels: {op}");
+        }
+        // os quadros são diferentes entre si (é uma animação de verdade)
+        assert_ne!(fanta.run[0].px, fanta.run[3].px);
+        assert_ne!(fanta.run[3].px, fanta.run[7].px);
+        // esqueleto não usa sprite estático; Fanta tem parado + 8 de corrida
+        assert_eq!(s.atlas_sprites().len(), 9);
     }
 
     #[test]
@@ -764,6 +978,110 @@ mod tests {
         // arquivo inexistente e texto vazio
         assert!(s.import_from_input("/nao/existe/skin.zip", "").is_err());
         assert!(s.import_from_input("   ", "").is_err());
+    }
+
+    fn build_gif(w: u32, h: u32, frames: usize) -> Vec<u8> {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, RgbaImage};
+        let mut buf = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut buf);
+            enc.set_repeat(Repeat::Infinite).unwrap();
+            for i in 0..frames {
+                let mut img = RgbaImage::new(w, h);
+                let x0 = 2 + (i as u32 * 2) % (w - 8);
+                for y in 8..h - 2 {
+                    for x in x0..x0 + 5 {
+                        img.put_pixel(x, y, image::Rgba([200, 30, 60, 255]));
+                    }
+                }
+                enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(100, 1)))
+                    .unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn aplica_gif_de_corrida_ativa_persiste_e_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("skins");
+        let mut s = Skins::load(dir.clone());
+        let gif_path = tmp.path().join("corrida_east.gif");
+        fs::write(&gif_path, build_gif(24, 30, 4)).unwrap();
+
+        // o esqueleto tem animação própria e não aceita .gif de corrida
+        assert!(s.apply_run_gif(DEFAULT_SKIN, gif_path.to_str().unwrap()).is_err());
+        assert!(!dir.join("run").join(DEFAULT_SKIN).exists());
+
+        // aplica na Fanta Sombria (substitui a corrida embutida pelos quadros do gif)
+        let msg = s.apply_run_gif("fanta_sombria", gif_path.to_str().unwrap()).unwrap();
+        assert!(msg.contains("4 quadros"), "{msg}");
+        let sk = s.list.iter().find(|k| k.id == "fanta_sombria").unwrap();
+        assert_eq!(sk.run.len(), 4);
+        let (rw, rh) = (sk.run[0].w, sk.run[0].h);
+        assert_eq!((rw, rh), (11, 20), "recorte da união dos quadros");
+        for fr in &sk.run {
+            assert_eq!((fr.w, fr.h), (rw, rh));
+        }
+        // atlas: parado + 4 quadros
+        assert!(s.atlas_sprites().iter().any(|(k, _)| k == "skin:fanta_sombria:run3"));
+        assert!(dir.join("run").join("fanta_sombria").join("run_3.png").is_file());
+
+        // recarrega: a corrida aplicada continua
+        let again = Skins::load(dir.clone());
+        let sk2 = again.list.iter().find(|k| k.id == "fanta_sombria").unwrap();
+        assert_eq!(sk2.run.len(), 4);
+
+        // remove a corrida aplicada à skin importada ao remover a skin
+        let png = tmp.path().join("Heroi.png");
+        fs::write(&png, solid_png(20, 44, [10, 20, 30, 255])).unwrap();
+        s.import_from_input(png.to_str().unwrap(), "Heroi").unwrap();
+        let id = s.active.clone();
+        s.apply_run_gif(&id, gif_path.to_str().unwrap()).unwrap();
+        assert_eq!(s.active_skin().run.len(), 4);
+        s.remove(&id).unwrap();
+        assert!(!dir.join("run").join(&id).exists());
+
+        // erros: arquivo que não é gif e skin inexistente
+        let bad = tmp.path().join("nao_e_gif.gif");
+        fs::write(&bad, b"isso nao e um gif").unwrap();
+        assert!(s.apply_run_gif("fanta_sombria", bad.to_str().unwrap()).is_err());
+        assert!(s.apply_run_gif("inexistente", gif_path.to_str().unwrap()).is_err());
+        assert!(s.apply_run_gif("fanta_sombria", "   ").is_err());
+    }
+
+    #[test]
+    fn corrida_west_e_espelhada_e_corrida_fica_na_fanta() {
+        // marcador vermelho em cima à esquerda e barra verde embaixo à direita
+        let mut img = image::RgbaImage::new(10, 10);
+        img.put_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        for y in 7..10 {
+            for x in 7..9 {
+                img.put_pixel(x, y, image::Rgba([0, 255, 0, 255]));
+            }
+        }
+        // sem espelhar: vermelho fica na coluna 0 e as linhas de cima
+        let normal = normalize_run_frames(vec![img.clone()], false).unwrap();
+        assert_eq!((normal[0].w, normal[0].h), (7, 8));
+        assert_eq!(normal[0].get(0, 0), [255, 0, 0, 255]);
+        assert_eq!(normal[0].get(0, 5)[3], 0);
+        // espelhando: o vermelho vai para a última coluna e o verde para a esquerda
+        let flipped = normalize_run_frames(vec![img], true).unwrap();
+        assert_eq!(flipped[0].get(6, 0), [255, 0, 0, 255]);
+        assert_eq!(flipped[0].get(0, 5), [0, 255, 0, 255]);
+
+        // aplicar um gif com "west" no nome na Fanta sobrescreve a corrida dela
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("skins");
+        let mut s = Skins::load(dir.clone());
+        let west = tmp.path().join("Idle_v3_full_sprinting_west.gif");
+        fs::write(&west, build_gif(24, 30, 6)).unwrap();
+        s.apply_run_gif("fanta_sombria", west.to_str().unwrap()).unwrap();
+        assert_eq!(s.list[1].run.len(), 6);
+        // e continua valendo depois de recarregar (override da embutida)
+        let again = Skins::load(dir);
+        assert_eq!(again.list[1].run.len(), 6);
     }
 
     #[test]
