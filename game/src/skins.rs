@@ -1,9 +1,9 @@
 //! Skins do jogador.
 //!
-//! O jogo traz duas skins embutidas — o esqueleto encapuzado (12 quadros
-//! animados) e a "Fanta Sombria" (imagem única animada por código, com 8
-//! quadros próprios de corrida para a direita e para a esquerda) — e aceita
-//! skins novas importadas pela tela de Skins a partir de:
+//! O jogo traz uma skin embutida — o esqueleto encapuzado em perfil, com 12
+//! quadros animados (parado, andando, pulando, caindo, espada e picareta;
+//! virado para a direita, o render espelha para a esquerda) — e aceita skins
+//! novas importadas pela tela de Skins a partir de:
 //!
 //! - um `.zip` de export de personagem (ex.: PixelLab) com `.../east.png`
 //!   (também aceita `sprite.png` ou outra rotação como reserva);
@@ -23,17 +23,6 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SKIN: &str = "skeleton";
-const FANTA_PNG: &[u8] = include_bytes!("../assets/skins/fanta_sombria.png");
-const FANTA_RUN: [&[u8]; 8] = [
-    include_bytes!("../assets/skins/fanta_run_0.png"),
-    include_bytes!("../assets/skins/fanta_run_1.png"),
-    include_bytes!("../assets/skins/fanta_run_2.png"),
-    include_bytes!("../assets/skins/fanta_run_3.png"),
-    include_bytes!("../assets/skins/fanta_run_4.png"),
-    include_bytes!("../assets/skins/fanta_run_5.png"),
-    include_bytes!("../assets/skins/fanta_run_6.png"),
-    include_bytes!("../assets/skins/fanta_run_7.png"),
-];
 
 #[derive(Clone)]
 pub struct Skin {
@@ -114,7 +103,7 @@ pub struct Skins {
 impl Skins {
     /// Carrega as skins embutidas e as importadas de `dir`.
     pub fn load(dir: PathBuf) -> Self {
-        let mut list = vec![builtin_skeleton(), builtin_fanta()];
+        let mut list = vec![builtin_skeleton()];
         let mut imported: Vec<Skin> = Vec::new();
         if let Ok(rd) = fs::read_dir(&dir) {
             for e in rd.flatten() {
@@ -165,7 +154,7 @@ impl Skins {
         imported.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         list.extend(imported);
 
-        // corrida própria (embutida ou aplicada depois com um .gif)
+        // corrida própria aplicada com um .gif
         for sk in &mut list {
             let frames = load_run_frames(&dir.join("run").join(&sk.id));
             if !frames.is_empty() {
@@ -327,7 +316,7 @@ impl Skins {
         };
         if skin.sprite.is_none() {
             return Err(format!(
-                "\"{}\" já tem animação própria (12 quadros). Escolha outra skin, como a Fanta Sombria, para aplicar uma corrida em .gif.",
+                "\"{}\" já tem animação própria (12 quadros). Importe ou selecione uma skin de imagem para aplicar uma corrida em .gif.",
                 skin.name
             ));
         }
@@ -403,26 +392,10 @@ fn builtin_skeleton() -> Skin {
     Skin {
         id: DEFAULT_SKIN.into(),
         name: "Esqueleto Encapuzado".into(),
-        desc: "A skin padrão do Mortalha: capuz roxo, olhos vermelhos e 12 quadros animados.".into(),
+        desc: "A skin do Mortalha em perfil, estilo Terraria: capuz roxo, olhos vermelhos e 12 quadros animados.".into(),
         builtin: true,
         sprite: None,
         run: Vec::new(),
-    }
-}
-
-fn builtin_fanta() -> Skin {
-    let sprite = decode_sprite(FANTA_PNG).expect("sprite embutido da Fanta Sombria");
-    let run = FANTA_RUN
-        .iter()
-        .map(|b| decode_png_raw(b).expect("quadro de corrida embutido da Fanta Sombria"))
-        .collect();
-    Skin {
-        id: "fanta_sombria".into(),
-        name: "Fanta Sombria".into(),
-        desc: "Guerreiro encapuzado de mantos roxos e ornamentos dourados, do pacote A_distinctive_dark_fanta.".into(),
-        builtin: true,
-        sprite: Some(sprite),
-        run,
     }
 }
 
@@ -860,29 +833,15 @@ mod tests {
     #[test]
     fn skins_embutidas_carregam() {
         let s = Skins::load(std::env::temp_dir().join("mortalha-skins-teste-inexistente"));
-        assert_eq!(s.list.len(), 2);
+        assert_eq!(s.list.len(), 1, "só o esqueleto vem embutido");
         assert_eq!(s.active, "skeleton");
-        assert!(s.list[0].sprite.is_none());
-        let fanta = &s.list[1];
-        assert_eq!(fanta.id, "fanta_sombria");
-        let sp = fanta.sprite.as_ref().expect("sprite da Fanta");
-        assert!(sp.w >= 20 && sp.h >= 40, "tamanho inesperado: {}x{}", sp.w, sp.h);
-        let opaque = sp.px.iter().filter(|p| p[3] > 0).count();
-        assert!(opaque > 300, "poucos pixels opacos: {opaque}");
-        // 8 quadros próprios de corrida (direita; a esquerda é espelhada)
-        assert_eq!(fanta.run.len(), 8);
-        let (rw, rh) = (fanta.run[0].w, fanta.run[0].h);
-        assert_eq!((rw, rh), (61, 58));
-        for (i, fr) in fanta.run.iter().enumerate() {
-            assert_eq!((fr.w, fr.h), (rw, rh), "quadro {i} com tamanho diferente");
-            let op = fr.px.iter().filter(|p| p[3] > 0).count();
-            assert!(op > 200, "quadro {i} de corrida com poucos pixels: {op}");
-        }
-        // os quadros são diferentes entre si (é uma animação de verdade)
-        assert_ne!(fanta.run[0].px, fanta.run[3].px);
-        assert_ne!(fanta.run[3].px, fanta.run[7].px);
-        // esqueleto não usa sprite estático; Fanta tem parado + 8 de corrida
-        assert_eq!(s.atlas_sprites().len(), 9);
+        assert_eq!(s.list[0].id, "skeleton");
+        assert!(s.list[0].builtin);
+        assert!(s.list[0].sprite.is_none(), "esqueleto usa os 12 quadros player:*");
+        assert!(s.list[0].run.is_empty());
+        assert!(s.atlas_sprites().is_empty());
+        assert_eq!(s.active_skin().atlas_key(), "player:idle0");
+        assert_eq!(s.active_name(), "Esqueleto Encapuzado");
     }
 
     #[test]
@@ -902,7 +861,7 @@ mod tests {
         let mut s = Skins::load(dir.clone());
         let msg = s.import_from_input(png.to_str().unwrap(), "").unwrap();
         assert!(msg.contains("Meu Heroi"), "{msg}");
-        assert_eq!(s.list.len(), 3);
+        assert_eq!(s.list.len(), 2);
         let added = s.list.iter().find(|k| !k.builtin).unwrap();
         assert_eq!(added.name, "Meu Heroi");
         assert_eq!(s.active, added.id);
@@ -914,17 +873,17 @@ mod tests {
         // recarrega e a skin importada continua ativa
         let again = Skins::load(dir.clone());
         assert_eq!(again.active, added.id);
-        assert_eq!(again.list.len(), 3);
+        assert_eq!(again.list.len(), 2);
         assert_eq!(again.active_name(), "Meu Heroi");
 
         // remover volta para o esqueleto
         let mut again = again;
         again.remove(&added.id).unwrap();
-        assert_eq!(again.list.len(), 2);
+        assert_eq!(again.list.len(), 1);
         assert_eq!(again.active, DEFAULT_SKIN);
         assert!(!dir.join(&added.id).exists());
         // embutida não pode ser removida
-        assert!(again.remove("fanta_sombria").is_err());
+        assert!(again.remove(DEFAULT_SKIN).is_err());
     }
 
     #[test]
@@ -1014,10 +973,14 @@ mod tests {
         assert!(s.apply_run_gif(DEFAULT_SKIN, gif_path.to_str().unwrap()).is_err());
         assert!(!dir.join("run").join(DEFAULT_SKIN).exists());
 
-        // aplica na Fanta Sombria (substitui a corrida embutida pelos quadros do gif)
-        let msg = s.apply_run_gif("fanta_sombria", gif_path.to_str().unwrap()).unwrap();
+        // importa uma skin de imagem e aplica a corrida nela
+        let png = tmp.path().join("Heroi.png");
+        fs::write(&png, solid_png(20, 44, [10, 20, 30, 255])).unwrap();
+        s.import_from_input(png.to_str().unwrap(), "Heroi").unwrap();
+        let id = s.active.clone();
+        let msg = s.apply_run_gif(&id, gif_path.to_str().unwrap()).unwrap();
         assert!(msg.contains("4 quadros"), "{msg}");
-        let sk = s.list.iter().find(|k| k.id == "fanta_sombria").unwrap();
+        let sk = s.list.iter().find(|k| k.id == id).unwrap();
         assert_eq!(sk.run.len(), 4);
         let (rw, rh) = (sk.run[0].w, sk.run[0].h);
         assert_eq!((rw, rh), (11, 20), "recorte da união dos quadros");
@@ -1025,34 +988,28 @@ mod tests {
             assert_eq!((fr.w, fr.h), (rw, rh));
         }
         // atlas: parado + 4 quadros
-        assert!(s.atlas_sprites().iter().any(|(k, _)| k == "skin:fanta_sombria:run3"));
-        assert!(dir.join("run").join("fanta_sombria").join("run_3.png").is_file());
+        assert!(s.atlas_sprites().iter().any(|(k, _)| k == &format!("skin:{id}:run3")));
+        assert!(dir.join("run").join(&id).join("run_3.png").is_file());
 
         // recarrega: a corrida aplicada continua
         let again = Skins::load(dir.clone());
-        let sk2 = again.list.iter().find(|k| k.id == "fanta_sombria").unwrap();
+        let sk2 = again.list.iter().find(|k| k.id == id).unwrap();
         assert_eq!(sk2.run.len(), 4);
 
-        // remove a corrida aplicada à skin importada ao remover a skin
-        let png = tmp.path().join("Heroi.png");
-        fs::write(&png, solid_png(20, 44, [10, 20, 30, 255])).unwrap();
-        s.import_from_input(png.to_str().unwrap(), "Heroi").unwrap();
-        let id = s.active.clone();
-        s.apply_run_gif(&id, gif_path.to_str().unwrap()).unwrap();
-        assert_eq!(s.active_skin().run.len(), 4);
-        s.remove(&id).unwrap();
-        assert!(!dir.join("run").join(&id).exists());
-
-        // erros: arquivo que não é gif e skin inexistente
+        // erros: arquivo que não é gif, skin inexistente e caminho vazio
         let bad = tmp.path().join("nao_e_gif.gif");
         fs::write(&bad, b"isso nao e um gif").unwrap();
-        assert!(s.apply_run_gif("fanta_sombria", bad.to_str().unwrap()).is_err());
+        assert!(s.apply_run_gif(&id, bad.to_str().unwrap()).is_err());
         assert!(s.apply_run_gif("inexistente", gif_path.to_str().unwrap()).is_err());
-        assert!(s.apply_run_gif("fanta_sombria", "   ").is_err());
+        assert!(s.apply_run_gif(&id, "   ").is_err());
+
+        // remove a corrida aplicada junto com a skin importada
+        s.remove(&id).unwrap();
+        assert!(!dir.join("run").join(&id).exists());
     }
 
     #[test]
-    fn corrida_west_e_espelhada_e_corrida_fica_na_fanta() {
+    fn corrida_west_e_espelhada_e_fica_salva() {
         // marcador vermelho em cima à esquerda e barra verde embaixo à direita
         let mut img = image::RgbaImage::new(10, 10);
         img.put_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
@@ -1071,17 +1028,21 @@ mod tests {
         assert_eq!(flipped[0].get(6, 0), [255, 0, 0, 255]);
         assert_eq!(flipped[0].get(0, 5), [0, 255, 0, 255]);
 
-        // aplicar um gif com "west" no nome na Fanta sobrescreve a corrida dela
+        // aplicar um gif com "west" no nome numa skin importada espelha os quadros
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("skins");
         let mut s = Skins::load(dir.clone());
+        let png = tmp.path().join("Heroi.png");
+        fs::write(&png, solid_png(20, 44, [10, 20, 30, 255])).unwrap();
+        s.import_from_input(png.to_str().unwrap(), "Heroi").unwrap();
+        let id = s.active.clone();
         let west = tmp.path().join("Idle_v3_full_sprinting_west.gif");
         fs::write(&west, build_gif(24, 30, 6)).unwrap();
-        s.apply_run_gif("fanta_sombria", west.to_str().unwrap()).unwrap();
-        assert_eq!(s.list[1].run.len(), 6);
-        // e continua valendo depois de recarregar (override da embutida)
+        s.apply_run_gif(&id, west.to_str().unwrap()).unwrap();
+        assert_eq!(s.list.iter().find(|k| k.id == id).unwrap().run.len(), 6);
+        // e continua valendo depois de recarregar
         let again = Skins::load(dir);
-        assert_eq!(again.list[1].run.len(), 6);
+        assert_eq!(again.list.iter().find(|k| k.id == id).unwrap().run.len(), 6);
     }
 
     #[test]

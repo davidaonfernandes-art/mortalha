@@ -565,7 +565,7 @@ fn draw_static_skin(
     t: f32,
     tint: Color32,
 ) {
-    // corrida com quadros próprios (ex.: Fanta Sombria): alterna os quadros
+    // corrida com quadros próprios (de skins de imagem com .gif): alterna os quadros
     // enquanto anda no chão; para a esquerda basta espelhar o mesmo quadro
     if !skin.run.is_empty() && p.on_ground && p.vx.abs() > 18.0 && p.swing_t <= 0.0 && p.mining.is_none() {
         let n = skin.run.len();
