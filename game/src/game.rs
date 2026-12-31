@@ -20,6 +20,8 @@ pub struct Stats {
     pub chests_looted: u32,
     #[serde(default)]
     pub deaths: u32,
+    #[serde(default)]
+    pub bosses_killed: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +50,8 @@ pub struct Player {
     pub fall_peak: f32,
     /// Tempo (s) desde que começou a minerar; anima o braço/picareta.
     pub mine_anim_t: f32,
+    /// Acessório equipado (ex.: "root_heart"), ou None.
+    pub accessory: Option<String>,
 }
 
 impl Player {
@@ -116,6 +120,86 @@ impl Enemy {
     pub fn cy(&self) -> f32 {
         self.y + self.h * 0.5
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Chefe: O Arauto das Raízes
+// ─────────────────────────────────────────────────────────────────────────
+
+pub const BOSS_NAME: &str = "O Arauto das Raízes";
+pub const BOSS_W: f32 = 40.0;
+pub const BOSS_H: f32 = 42.0;
+pub const BOSS_MAX_HP: i32 = 780;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BossState {
+    /// Surgindo do chão depois de invocado no altar.
+    Intro,
+    Idle,
+    ChargeWindup,
+    Charge,
+    Roots,
+    Seeds,
+    /// Bateu numa parede durante a investida e ficou um instante exposto.
+    Stunned,
+}
+
+#[derive(Clone, Debug)]
+pub struct Boss {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub facing: i32,
+    pub on_ground: bool,
+    pub state: BossState,
+    pub state_t: f32,
+    pub attack_cd: f32,
+    pub next_attack: u32,
+    pub anim: f32,
+    pub hurt_t: f32,
+    pub rage: bool,
+    pub hit_cd: f32,
+    pub intro_t: f32,
+    pub hit_swing: u32,
+}
+
+impl Boss {
+    pub fn cx(&self) -> f32 {
+        self.x + self.w * 0.5
+    }
+    pub fn cy(&self) -> f32 {
+        self.y + self.h * 0.5
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BossProjKind {
+    Root,
+    Seed,
+}
+
+/// Projétil do chefe: raiz que sai do chão (com aviso antes) ou semente.
+#[derive(Clone, Debug)]
+pub struct BossProj {
+    pub kind: BossProjKind,
+    /// Root: x central, y = chão (base). Seed: centro.
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub w: f32,
+    pub h: f32,
+    pub delay: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub dmg: i32,
+    pub hit_player: bool,
+    pub anim: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +297,9 @@ pub struct Game {
     pub last_pick_toast: f32,
     /// Baú que o jogador pediu para abrir com E (consumido pela interface).
     pub pending_chest: Option<(i32, i32)>,
+    /// Chefe ativo (O Arauto das Raízes), se invocado.
+    pub boss: Option<Boss>,
+    pub boss_projs: Vec<BossProj>,
 }
 
 pub struct MoveResult {
@@ -362,6 +449,7 @@ impl Game {
             mine_progress: 0.0,
             fall_peak: 0.0,
             mine_anim_t: 0.0,
+            accessory: None,
         };
         let mut game = Game {
             data,
@@ -382,6 +470,8 @@ impl Game {
             time_alive: 0.0,
             last_pick_toast: -10.0,
             pending_chest: None,
+            boss: None,
+            boss_projs: Vec::new(),
         };
         // Guia já mora na vila
         let guide_x = game.find_village_spot(-3.0);
@@ -449,6 +539,21 @@ impl Game {
         out
     }
 
+    /// Alcance (em blocos) para minerar/colocar, considerando acessórios.
+    pub fn reach_tiles(&self) -> f32 {
+        let base = self.data.config.reach;
+        if self.player.accessory.as_deref() == Some("root_heart") {
+            base + 1.0
+        } else {
+            base
+        }
+    }
+
+    /// Alcance em pixels (mesma fórmula usada por mineração, construção e realce).
+    pub fn reach_px(&self) -> f32 {
+        self.reach_tiles() * TILE + 10.0
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Atualização principal
     // ─────────────────────────────────────────────────────────────────────────
@@ -490,6 +595,8 @@ impl Game {
         }
 
         self.update_player(dt, c);
+        self.update_boss(dt);
+        self.update_boss_projs(dt);
         self.update_enemies(dt);
         self.update_npcs(dt);
         self.update_drops(dt);
@@ -524,6 +631,7 @@ impl Game {
     }
 
     fn respawn(&mut self) {
+        self.dismiss_boss(Some("O Arauto das Raízes voltou para as profundezas..."));
         let p = &mut self.player;
         p.dead = false;
         p.hp = p.max_hp as f32;
@@ -571,7 +679,8 @@ impl Game {
         if c.right {
             dir += 1.0;
         }
-        let speed = cfg.walk_speed * if p.in_water { 0.62 } else { 1.0 };
+        let accel_bonus = if p.accessory.as_deref() == Some("root_heart") { 1.12 } else { 1.0 };
+        let speed = cfg.walk_speed * accel_bonus * if p.in_water { 0.62 } else { 1.0 };
         let target = dir * speed;
         let accel = if p.on_ground { 1500.0 } else { 900.0 };
         if (target - p.vx).abs() < accel * dt {
@@ -779,6 +888,20 @@ impl Game {
                     }
                 }
             }
+            "accessory" => {
+                if c.primary_pressed {
+                    if self.player.accessory.as_deref() == Some(def.id.as_str()) {
+                        self.player.accessory = None;
+                        self.toast(format!("{} desequipado.", def.name));
+                        self.float_text(self.player.cx(), self.player.y - 6.0, "desequipado".into(), [0.8, 0.8, 0.85]);
+                    } else {
+                        self.player.accessory = Some(def.id.clone());
+                        self.toast(format!("{} equipado: alcance +1 bloco e velocidade +12%!", def.name));
+                        self.burst(self.player.cx(), self.player.cy(), 12, [0.95, 0.75, 0.35], 60.0);
+                        self.float_text(self.player.cx(), self.player.y - 6.0, format!("{} equipado", def.name), [1.0, 0.85, 0.45]);
+                    }
+                }
+            }
             "block" | "torch" | "station" => {
                 if c.secondary_pressed {
                     if let Some((mx, my)) = c.mouse_world {
@@ -793,7 +916,7 @@ impl Game {
     fn try_mine(&mut self, dt: f32, mx: f32, my: f32, power: f32) {
         let tx = (mx / TILE).floor() as i32;
         let ty = (my / TILE).floor() as i32;
-        let reach = self.data.config.reach * TILE + 10.0;
+        let reach = self.reach_px();
         let dist = (((tx as f32 + 0.5) * TILE - self.player.cx()).powi(2) + ((ty as f32 + 0.5) * TILE - self.player.cy()).powi(2)).sqrt();
         if dist > reach {
             self.player.mining = None;
@@ -934,7 +1057,7 @@ impl Game {
     fn try_place(&mut self, mx: f32, my: f32, def: &crate::data::ItemDef) {
         let tx = (mx / TILE).floor() as i32;
         let ty = (my / TILE).floor() as i32;
-        let reach = self.data.config.reach * TILE + 10.0;
+        let reach = self.reach_px();
         let dist = (((tx as f32 + 0.5) * TILE - self.player.cx()).powi(2) + ((ty as f32 + 0.5) * TILE - self.player.cy()).powi(2)).sqrt();
         if dist > reach {
             return;
@@ -991,6 +1114,24 @@ impl Game {
         let reach = 30.0f32;
         let swing_id = p.swing_id;
         let mut events: Vec<(usize, bool)> = Vec::new();
+        // golpe no chefe (mesma área do golpe; ele é grande)
+        let mut boss_hit: Option<(f32, f32, bool)> = None;
+        if let Some(b) = self.boss.as_mut() {
+            if b.hp > 0 && b.hit_swing != swing_id && b.state != BossState::Intro {
+                let dx = b.cx() - hit_cx;
+                let dy = b.cy() - hit_cy;
+                let r = reach + b.w.max(b.h) * 0.35;
+                if dx * dx + dy * dy <= r * r {
+                    b.hp -= damage;
+                    b.hurt_t = 0.35;
+                    b.hit_swing = swing_id;
+                    if b.state != BossState::Charge {
+                        b.vx += p.swing_dir as f32 * 40.0;
+                    }
+                    boss_hit = Some((b.cx(), b.cy(), b.hp <= 0));
+                }
+            }
+        }
         for (i, e) in self.enemies.iter_mut().enumerate() {
             if e.hit_swing == swing_id || e.hp <= 0 {
                 continue;
@@ -1007,6 +1148,12 @@ impl Game {
                     e.vy = -140.0;
                 }
                 events.push((i, e.hp <= 0));
+            }
+        }
+        if let Some((bx, by, killed)) = boss_hit {
+            self.float_text(bx, by - 14.0, format!("{damage}"), [1.0, 0.9, 0.5]);
+            if killed {
+                self.on_boss_killed();
             }
         }
         if events.is_empty() {
@@ -1131,6 +1278,11 @@ impl Game {
     // ─────────────────────────────────────────────────────────────────────────
 
     fn try_spawn_enemies(&mut self, dt: f32) {
+        // durante a luta contra o chefe não nascem inimigos comuns
+        if self.boss.is_some() {
+            self.spawn_timer = 1.0;
+            return;
+        }
         self.spawn_timer -= dt;
         if self.spawn_timer > 0.0 {
             return;
@@ -1472,6 +1624,32 @@ impl Game {
     pub fn interact(&mut self) -> Option<usize> {
         let px = self.player.cx();
         let py = self.player.cy();
+        // Altar das Raízes: perto dele, E desperta o chefe (com Semente Antiga)
+        let ptx0 = (px / TILE).floor() as i32;
+        let pty0 = (py / TILE).floor() as i32;
+        let mut near_altar: Option<(i32, i32)> = None;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let (tx, ty) = (ptx0 + dx, pty0 + dy);
+                if self.world.tile_i(tx, ty) == ALTAR {
+                    let d = (((tx as f32 + 0.5) * TILE - px).powi(2) + ((ty as f32 + 0.5) * TILE - py).powi(2)).sqrt();
+                    if d < 44.0 {
+                        near_altar = Some((tx, ty));
+                    }
+                }
+            }
+        }
+        if let Some((tx, ty)) = near_altar {
+            if self.boss.is_some() {
+                self.toast("O Arauto das Raízes já está desperto!");
+            } else if self.inv.count("ancient_seed") > 0 {
+                self.inv.remove("ancient_seed", 1);
+                self.summon_boss(tx, ty);
+            } else {
+                self.toast("O altar está dormente. Traga uma Semente Antiga das cavernas para despertá-lo.");
+            }
+            return None;
+        }
         let mut best_npc: Option<(usize, f32)> = None;
         for (i, n) in self.npcs.iter().enumerate() {
             let d = (((n.x + n.w * 0.5) - px).powi(2) + ((n.y + n.h * 0.5) - py).powi(2)).sqrt();
@@ -1502,6 +1680,409 @@ impl Game {
             self.pending_chest = Some((tx, ty));
         }
         None
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Chefe: O Arauto das Raízes
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Invoca o chefe a partir do altar em (ax, ay), consumindo a Semente Antiga
+    /// fica a cargo de quem chama. O chefe surge no chão da câmara, alguns
+    /// blocos ao lado do altar.
+    pub fn summon_boss(&mut self, ax: i32, ay: i32) {
+        if self.boss.is_some() {
+            return;
+        }
+        let w = self.world.w as i32;
+        let h = self.world.h as i32;
+        // procura um piso sólido à direita do altar (ou à esquerda como reserva)
+        let mut spot: Option<(i32, f32)> = None;
+        'busca: for off in [9i32, -9, 7, -7, 11, -11] {
+            let tx = (ax + off).clamp(2, w - 3);
+            for ty in (ay - 3).max(1)..=(ay + 8).min(h - 3) {
+                if self.world.tile_i(tx, ty) == AIR
+                    && self.world.tile_i(tx, ty - 1) == AIR
+                    && tile_def(self.world.tile_i(tx, ty + 1)).solid
+                {
+                    spot = Some((tx, ty as f32 * TILE + TILE));
+                    break 'busca;
+                }
+            }
+        }
+        let floor_y = spot.map(|s| s.1).unwrap_or((ay as f32 + 1.0) * TILE);
+        let tx = spot.map(|s| s.0).unwrap_or(ax + 9);
+        let bx = tx as f32 * TILE + (TILE - BOSS_W) * 0.5;
+        let by = floor_y - BOSS_H - 0.5;
+        let (cx, cy) = (bx + BOSS_W * 0.5, by + BOSS_H * 0.5);
+        self.boss = Some(Boss {
+            x: bx,
+            y: by,
+            w: BOSS_W,
+            h: BOSS_H,
+            vx: 0.0,
+            vy: 0.0,
+            hp: BOSS_MAX_HP,
+            max_hp: BOSS_MAX_HP,
+            facing: -1,
+            on_ground: true,
+            state: BossState::Intro,
+            state_t: 0.0,
+            attack_cd: 1.0,
+            next_attack: 0,
+            anim: 0.0,
+            hurt_t: 0.0,
+            rage: false,
+            hit_cd: 0.0,
+            intro_t: 1.4,
+            hit_swing: 0,
+        });
+        self.boss_projs.clear();
+        self.burst(cx, cy, 30, [0.55, 0.28, 0.24], 150.0);
+        self.burst(cx, cy, 18, [1.0, 0.35, 0.28], 110.0);
+        self.float_text(cx, by - 12.0, BOSS_NAME.into(), [1.0, 0.55, 0.4]);
+        self.toast(format!("{BOSS_NAME} desperta! Prepare-se para a luta!"));
+    }
+
+    /// Usado só pelo modo de captura de tela: deixa o chefe no ataque de
+    /// Raízes com uma salva de Sementes já no ar para a foto.
+    pub fn boss_capture_attacks(&mut self) {
+        let Some(b) = self.boss.as_ref().cloned() else { return };
+        self.spawn_root_wave(false);
+        self.spawn_seed_volley(&b, false);
+        if let Some(b) = self.boss.as_mut() {
+            b.state = BossState::Roots;
+            b.state_t = 1.6;
+            b.attack_cd = 1.0;
+            b.next_attack = 1;
+        }
+    }
+
+    /// Remove o chefe do mundo (fuga, morte do jogador etc.).
+    fn dismiss_boss(&mut self, msg: Option<&str>) {
+        self.boss_projs.clear();
+        if self.boss.take().is_some() {
+            if let Some(m) = msg {
+                self.toast(m.to_string());
+            }
+        }
+    }
+
+    fn on_boss_killed(&mut self) {
+        let Some(b) = self.boss.take() else { return };
+        let (x, y) = (b.cx(), b.cy());
+        self.boss_projs.clear();
+        self.stats.bosses_killed += 1;
+        self.stats.enemies_killed += 1;
+        self.burst(x, y, 42, [0.95, 0.35, 0.28], 140.0);
+        self.burst(x, y, 26, [0.92, 0.78, 0.35], 115.0);
+        let drops: [(&str, u32); 5] = [
+            ("corrupted_wood", 14),
+            ("root_core", 1),
+            ("root_heart", 1),
+            ("root_essence", 2),
+            ("ancient_seed", 1),
+        ];
+        for (item, count) in drops {
+            self.spawn_drop(item, count, x, y);
+        }
+        self.float_text(x, y - 16.0, "Derrotado!".into(), [1.0, 0.9, 0.55]);
+        self.toast("O Arauto das Raízes foi derrotado! Recompensas: Madeira Corrompida, Núcleo de Raiz, Coração de Raiz e Essência de Raiz.");
+    }
+
+    /// Raízes que irrompem do chão perto do jogador (com aviso antes de sair).
+    fn spawn_root_wave(&mut self, rage: bool) {
+        let pcx = self.player.cx();
+        let pty = (self.player.feet() / TILE).floor() as i32;
+        let offsets: &[f32] = if rage {
+            &[-96.0, -64.0, -32.0, 0.0, 32.0, 64.0, 96.0]
+        } else {
+            &[-80.0, -40.0, 0.0, 40.0, 80.0]
+        };
+        let delay = if rage { 0.42 } else { 0.65 };
+        let life = if rage { 0.60 } else { 0.52 };
+        let dmg = if rage { 20 } else { 16 };
+        for &off in offsets {
+            let wx = pcx + off + (self.rng.f32() - 0.5) * 10.0;
+            let tx = (wx / TILE).floor() as i32;
+            let mut ground: Option<f32> = None;
+            for ty in (pty - 5)..=(pty + 22) {
+                let here = self.world.tile_i(tx, ty);
+                let below = self.world.tile_i(tx, ty + 1);
+                if here == AIR && tile_def(below).solid {
+                    ground = Some(ty as f32 * TILE + TILE);
+                    break;
+                }
+            }
+            let Some(gy) = ground else { continue };
+            self.boss_projs.push(BossProj {
+                kind: BossProjKind::Root,
+                x: tx as f32 * TILE + TILE * 0.5,
+                y: gy,
+                vx: 0.0,
+                vy: 0.0,
+                w: 12.0,
+                h: 32.0,
+                delay,
+                life,
+                max_life: life,
+                dmg,
+                hit_player: false,
+                anim: 0.0,
+            });
+            self.burst(tx as f32 * TILE + TILE * 0.5, gy - 3.0, 4, [0.38, 0.22, 0.2], 45.0);
+        }
+    }
+
+    /// Dispara sementes em arco na direção do jogador.
+    fn spawn_seed_volley(&mut self, b: &Boss, rage: bool) {
+        let count = if rage { 5 } else { 3 };
+        let ox = b.cx() + b.facing as f32 * 8.0;
+        let oy = b.y + 12.0;
+        let pcx = self.player.cx();
+        let pcy = self.player.cy();
+        let grav = 520.0f32;
+        let base_t = if rage { 0.62 } else { 0.78 };
+        let spread_step = if rage { 32.0 } else { 44.0 };
+        for i in 0..count {
+            let spread = if count > 1 { i as f32 - (count - 1) as f32 * 0.5 } else { 0.0 };
+            let tx = pcx + spread * spread_step + (self.rng.f32() - 0.5) * 16.0;
+            let ty = pcy - 6.0 + (self.rng.f32() - 0.5) * 14.0;
+            let t = (base_t + i as f32 * 0.03).max(0.2);
+            let vx = (tx - ox) / t;
+            let vy = (ty - oy - 0.5 * grav * t * t) / t;
+            self.boss_projs.push(BossProj {
+                kind: BossProjKind::Seed,
+                x: ox,
+                y: oy,
+                vx,
+                vy,
+                w: 8.0,
+                h: 8.0,
+                delay: 0.0,
+                life: 2.6,
+                max_life: 2.6,
+                dmg: if rage { 14 } else { 11 },
+                hit_player: false,
+                anim: i as f32,
+            });
+        }
+    }
+
+    fn update_boss(&mut self, dt: f32) {
+        let Some(mut b) = self.boss.take() else { return };
+        let grav = self.data.config.gravity;
+        b.anim += dt;
+        b.hurt_t = (b.hurt_t - dt).max(0.0);
+        b.hit_cd = (b.hit_cd - dt).max(0.0);
+        let px = self.player.cx();
+        let py = self.player.cy();
+        let dx = px - b.cx();
+        let dy = py - b.cy();
+        let dist = (dx * dx + dy * dy).sqrt();
+        // se o jogador fugir muito (ou morrer), o chefe recua
+        if dist > 62.0 * TILE || self.player.dead {
+            self.boss_projs.clear();
+            self.toast("O Arauto das Raízes recuou para as profundezas...");
+            return;
+        }
+        let was_rage = b.rage;
+        b.rage = b.hp as f32 <= b.max_hp as f32 * 0.42;
+        if b.rage && !was_rage {
+            self.toast("O Arauto das Raízes está furioso!");
+            self.float_text(b.cx(), b.y - 10.0, "FÚRIA!".into(), [1.0, 0.35, 0.25]);
+            self.burst(b.cx(), b.cy(), 30, [1.0, 0.35, 0.22], 140.0);
+        }
+        let rage = b.rage;
+        let mut vx_override: Option<f32> = None;
+        match b.state {
+            BossState::Intro => {
+                b.intro_t -= dt;
+                b.vx *= (1.0 - 8.0 * dt).max(0.0);
+                if b.intro_t <= 0.0 {
+                    b.state = BossState::Idle;
+                    b.attack_cd = 0.65;
+                }
+            }
+            BossState::Idle => {
+                b.facing = if dx >= 0.0 { 1 } else { -1 };
+                let speed = if rage { 96.0 } else { 58.0 };
+                if dx.abs() > 22.0 {
+                    b.vx += (b.facing as f32 * speed - b.vx) * (4.5 * dt).min(1.0);
+                } else {
+                    b.vx *= (1.0 - 8.0 * dt).max(0.0);
+                }
+                b.attack_cd -= dt;
+                if b.attack_cd <= 0.0 {
+                    b.next_attack = b.next_attack.wrapping_add(1);
+                    match (b.next_attack - 1) % 3 {
+                        0 => {
+                            b.state = BossState::Roots;
+                            b.state_t = if rage { 1.0 } else { 1.4 };
+                            self.spawn_root_wave(rage);
+                            self.float_text(b.cx(), b.y - 10.0, "Raízes!".into(), [0.9, 0.5, 0.4]);
+                        }
+                        1 => {
+                            b.state = BossState::ChargeWindup;
+                            b.state_t = if rage { 0.55 } else { 0.78 };
+                            b.facing = if dx >= 0.0 { 1 } else { -1 };
+                            self.float_text(b.cx(), b.y - 10.0, "Investida!".into(), [1.0, 0.75, 0.35]);
+                        }
+                        _ => {
+                            b.state = BossState::Seeds;
+                            b.state_t = if rage { 0.75 } else { 0.95 };
+                            self.spawn_seed_volley(&b, rage);
+                            self.float_text(b.cx(), b.y - 10.0, "Sementes!".into(), [0.95, 0.8, 0.4]);
+                        }
+                    }
+                }
+            }
+            BossState::ChargeWindup => {
+                b.facing = if dx >= 0.0 { 1 } else { -1 };
+                b.vx *= (1.0 - 10.0 * dt).max(0.0);
+                b.state_t -= dt;
+                if b.state_t <= 0.0 {
+                    b.state = BossState::Charge;
+                    b.state_t = if rage { 0.95 } else { 0.85 };
+                    b.hit_cd = 0.0;
+                }
+            }
+            BossState::Charge => {
+                let charge_speed = if rage { 480.0 } else { 390.0 };
+                vx_override = Some(b.facing as f32 * charge_speed);
+                b.state_t -= dt;
+                if b.state_t <= 0.0 {
+                    b.state = BossState::Idle;
+                    b.attack_cd = if rage { 0.45 } else { 0.75 };
+                    b.vx *= 0.35;
+                }
+            }
+            BossState::Roots => {
+                b.vx *= (1.0 - 9.0 * dt).max(0.0);
+                b.state_t -= dt;
+                if b.state_t <= 0.0 {
+                    b.state = BossState::Idle;
+                    b.attack_cd = if rage { 0.50 } else { 0.85 };
+                }
+            }
+            BossState::Seeds => {
+                b.vx *= (1.0 - 9.0 * dt).max(0.0);
+                b.state_t -= dt;
+                if b.state_t <= 0.0 {
+                    b.state = BossState::Idle;
+                    b.attack_cd = if rage { 0.45 } else { 0.80 };
+                }
+            }
+            BossState::Stunned => {
+                b.vx *= (1.0 - 9.0 * dt).max(0.0);
+                b.state_t -= dt;
+                if b.state_t <= 0.0 {
+                    b.state = BossState::Idle;
+                    b.attack_cd = 0.6;
+                }
+            }
+        }
+        if let Some(v) = vx_override {
+            b.vx = v;
+        }
+        b.vy = (b.vy + grav * dt).min(650.0);
+        let res = move_body(&self.world, b.x, b.y, b.w, b.h, b.vx, b.vy, dt);
+        b.x = res.x;
+        b.y = res.y;
+        b.vx = res.vx;
+        b.vy = res.vy;
+        b.on_ground = res.on_ground;
+        // investida: se bater na parede, fica atordoado e exposto por um instante
+        if b.state == BossState::Charge && res.hit_x {
+            b.state = BossState::Stunned;
+            b.state_t = if rage { 0.65 } else { 0.95 };
+            b.vx = 0.0;
+            self.float_text(b.cx(), b.y - 8.0, "Atordoado!".into(), [1.0, 0.9, 0.5]);
+            self.burst(b.cx() + b.facing as f32 * 18.0, b.cy(), 16, [0.6, 0.4, 0.3], 120.0);
+        }
+        // dano de contato (maior durante a investida; nulo surgindo/atordoado)
+        let contact_dmg = match b.state {
+            BossState::Charge => if rage { 30 } else { 22 },
+            BossState::Intro | BossState::Stunned => 0,
+            _ => if rage { 18 } else { 13 },
+        };
+        let overlaps = b.x < self.player.x + PW
+            && b.x + b.w > self.player.x
+            && b.y < self.player.y + PH
+            && b.y + b.h > self.player.y;
+        if overlaps && contact_dmg > 0 && b.hit_cd <= 0.0 {
+            self.hurt(contact_dmg, b.cx());
+            b.hit_cd = 0.65;
+        }
+        self.boss = Some(b);
+    }
+
+    fn update_boss_projs(&mut self, dt: f32) {
+        if self.boss_projs.is_empty() {
+            return;
+        }
+        let mut projs = std::mem::take(&mut self.boss_projs);
+        let mut kept: Vec<BossProj> = Vec::with_capacity(projs.len());
+        let mut hits: Vec<(i32, f32)> = Vec::new();
+        for mut pr in projs.drain(..) {
+            pr.anim += dt;
+            match pr.kind {
+                BossProjKind::Root => {
+                    if pr.delay > 0.0 {
+                        pr.delay -= dt;
+                        kept.push(pr);
+                    } else {
+                        pr.life -= dt;
+                        if pr.life > 0.0 {
+                            if !pr.hit_player {
+                                let (rx, ry, rw, rh) = (pr.x - pr.w * 0.5, pr.y - pr.h, pr.w, pr.h);
+                                if self.player.x < rx + rw
+                                    && self.player.x + PW > rx
+                                    && self.player.y < ry + rh
+                                    && self.player.y + PH > ry
+                                {
+                                    pr.hit_player = true;
+                                    hits.push((pr.dmg, pr.x));
+                                }
+                            }
+                            kept.push(pr);
+                        } else {
+                            self.burst(pr.x, pr.y - 4.0, 4, [0.4, 0.24, 0.2], 40.0);
+                        }
+                    }
+                }
+                BossProjKind::Seed => {
+                    pr.life -= dt;
+                    pr.vy += 520.0 * dt;
+                    pr.x += pr.vx * dt;
+                    pr.y += pr.vy * dt;
+                    let tx = (pr.x / TILE).floor() as i32;
+                    let ty = (pr.y / TILE).floor() as i32;
+                    let ground = tile_def(self.world.tile_i(tx, ty)).solid;
+                    if pr.life <= 0.0 || ground {
+                        self.burst(pr.x, pr.y, 5, [0.85, 0.65, 0.3], 50.0);
+                        continue;
+                    }
+                    if !pr.hit_player {
+                        let (rx, ry, rw, rh) = (pr.x - 4.0, pr.y - 4.0, 8.0, 8.0);
+                        if self.player.x < rx + rw
+                            && self.player.x + PW > rx
+                            && self.player.y < ry + rh
+                            && self.player.y + PH > ry
+                        {
+                            pr.hit_player = true;
+                            hits.push((pr.dmg, pr.x));
+                            self.burst(pr.x, pr.y, 6, [0.9, 0.45, 0.3], 65.0);
+                            continue;
+                        }
+                    }
+                    kept.push(pr);
+                }
+            }
+        }
+        self.boss_projs = kept;
+        for (dmg, from_x) in hits {
+            self.hurt(dmg, from_x);
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1963,6 +2544,317 @@ mod tests {
         assert_eq!(g.inv.count("magic_mirror"), 1, "o espelho não é consumido");
         assert!(g.toasts.iter().any(|t| t.text.contains("Espelho Mágico")));
         assert!(g.player.invuln > 0.5);
+    }
+
+    fn setup_altar_combat(seed: u64) -> Game {
+        let mut g = new_game(seed);
+        let (ax, ay) = g.world.altar_tile.expect("altar das raízes");
+        g.npcs.clear();
+        g.enemies.clear();
+        g.player.x = (ax as f32 + 2.0) * TILE;
+        g.player.y = (ay as f32 + 1.0) * TILE - PH;
+        g.player.vx = 0.0;
+        g.player.vy = 0.0;
+        g.player.facing = 1;
+        g.player.on_ground = true;
+        g.player.fall_peak = 0.0;
+        g.player.invuln = 9999.0;
+        g.player.dead = false;
+        g.player.hp = g.player.max_hp as f32;
+        g
+    }
+
+    #[test]
+    fn altar_desperta_o_arauto_com_semente_antiga() {
+        let mut g = setup_altar_combat(2024);
+        let (ax, ay) = g.world.altar_tile.unwrap();
+        assert_eq!(g.world.tile_i(ax as i32, ay as i32), ALTAR);
+        // sem a Semente Antiga o altar só dá uma dica
+        assert!(g.interact().is_none());
+        assert!(g.boss.is_none(), "chefe não desperta sem semente");
+        assert!(g.toasts.iter().any(|t| t.text.contains("Semente Antiga")));
+        // com a semente, E no altar desperta o chefe e consome 1 semente
+        g.inv.add(&g.data, "ancient_seed", 2);
+        assert!(g.interact().is_none());
+        let b = g.boss.as_ref().expect("chefe deveria acordar");
+        assert_eq!(b.hp, BOSS_MAX_HP);
+        assert_eq!(b.max_hp, BOSS_MAX_HP);
+        assert_eq!(g.inv.count("ancient_seed"), 1, "consome exatamente 1 semente");
+        assert!(g.toasts.iter().any(|t| t.text.contains("Arauto das Raízes")));
+        // a semente aparece no baú da própria estrutura (e o chefe surge na câmara)
+        assert!(g.world.chests.values().any(|c| c.items.iter().any(|it| it.item == "ancient_seed")));
+        // interagir de novo com o chefe vivo não gasta outra semente
+        assert!(g.interact().is_none());
+        assert_eq!(g.inv.count("ancient_seed"), 1);
+        assert!(g.toasts.iter().any(|t| t.text.contains("já está desperto")));
+    }
+
+    #[test]
+    fn acessorio_coracao_de_raiz_aumenta_alcance_e_velocidade() {
+        let mut g = new_game(77);
+        for _ in 0..30 {
+            g.update(1.0 / 60.0, &Controls::default());
+        }
+        let base_reach = g.reach_tiles();
+        assert!((base_reach - g.data.config.reach).abs() < 0.001);
+        g.enemies.clear();
+        g.npcs.clear();
+        g.inv.slots[0] = Some(Stack::new("root_heart", 1));
+        g.selected = 0;
+        let mut c = Controls::default();
+        c.primary_pressed = true;
+        c.primary = true;
+        g.update(1.0 / 60.0, &c);
+        assert_eq!(g.player.accessory.as_deref(), Some("root_heart"));
+        assert!((g.reach_tiles() - (base_reach + 1.0)).abs() < 0.001, "alcance +1 bloco");
+        assert_eq!(g.inv.count("root_heart"), 1, "acessório não é consumido");
+        assert!(g.toasts.iter().any(|t| t.text.contains("Coração de Raiz")));
+
+        // velocidade: mesmo corredor plano, com e sem o acessório
+        let (x0, fy) = (60usize, 200usize);
+        carve_floor(&mut g, x0, 44, fy);
+        let run = |g: &mut Game, acc: Option<&str>| -> f32 {
+            g.player.accessory = acc.map(|s| s.to_string());
+            g.player.x = (x0 + 4) as f32 * TILE;
+            g.player.y = fy as f32 * TILE - PH - 0.5;
+            g.player.vx = 0.0;
+            g.player.vy = 0.0;
+            g.player.on_ground = true;
+            g.player.fall_peak = 0.0;
+            let mut c = Controls::default();
+            c.right = true;
+            for _ in 0..40 {
+                g.update(1.0 / 60.0, &c);
+            }
+            g.player.x
+        };
+        let slow = run(&mut g, None);
+        let fast = run(&mut g, Some("root_heart"));
+        assert!(fast > slow + 4.0, "com acessório anda mais rápido: sem={slow}, com={fast}");
+
+        // clicar de novo desequipa
+        g.player.accessory = Some("root_heart".into());
+        g.inv.slots[0] = Some(Stack::new("root_heart", 1));
+        g.selected = 0;
+        g.player.invuln = 9999.0;
+        let mut c2 = Controls::default();
+        c2.primary_pressed = true;
+        g.update(1.0 / 60.0, &c2);
+        assert!(g.player.accessory.is_none(), "segundo clique desequipa");
+        assert!((g.reach_tiles() - base_reach).abs() < 0.001);
+    }
+
+    #[test]
+    fn arauto_usa_raizes_sementes_investida_e_fica_furioso() {
+        let mut g = setup_altar_combat(2024);
+        g.inv.add(&g.data, "ancient_seed", 1);
+        assert!(g.interact().is_none());
+        assert!(g.boss.is_some());
+        // pula a introdução para testar os ataques
+        if let Some(b) = g.boss.as_mut() {
+            b.intro_t = 0.0;
+            b.state = BossState::Idle;
+            b.attack_cd = 0.0;
+            b.next_attack = 0; // próximo ataque: Raízes
+            b.hit_cd = 99.0;
+            b.facing = -1;
+        }
+        // 1) Raízes saem do chão depois do aviso e machucam quem está parado em cima
+        g.update(1.0 / 60.0, &Controls::default());
+        assert_eq!(g.boss.as_ref().unwrap().state, BossState::Roots);
+        let roots: Vec<&BossProj> = g.boss_projs.iter().filter(|p| p.kind == BossProjKind::Root).collect();
+        assert!(roots.len() >= 3, "deveria criar várias raízes: {}", roots.len());
+        assert!(roots.iter().all(|p| p.delay > 0.0), "raízes começam avisando");
+        assert!(roots.iter().any(|p| (p.x - g.player.cx()).abs() < 12.0), "uma raiz sai sob o jogador");
+        g.player.invuln = 0.0;
+        g.player.hp = g.player.max_hp as f32;
+        let mut root_hit = false;
+        for _ in 0..80 {
+            g.update(1.0 / 60.0, &Controls::default());
+            if g.player.hp < g.player.max_hp as f32 {
+                root_hit = true;
+                break;
+            }
+        }
+        assert!(root_hit, "as raízes deveriam acertar o jogador parado");
+        assert!(g.boss_projs.iter().any(|p| p.kind == BossProjKind::Root && p.hit_player));
+
+        // 2) Sementes: salva de projéteis em arco que some ao bater no chão
+        g.boss_projs.clear();
+        g.player.invuln = 9999.0;
+        g.player.hp = g.player.max_hp as f32;
+        g.player.x = (g.world.altar_tile.unwrap().0 as f32 + 2.0) * TILE;
+        g.player.y = (g.world.altar_tile.unwrap().1 as f32 + 1.0) * TILE - PH;
+        g.player.vx = 0.0;
+        g.player.vy = 0.0;
+        if let Some(b) = g.boss.as_mut() {
+            b.x = (g.world.altar_tile.unwrap().0 as f32 + 9.0) * TILE;
+            b.y = g.player.y;
+            b.vx = 0.0;
+            b.vy = 0.0;
+            b.state = BossState::Idle;
+            b.attack_cd = 0.0;
+            b.next_attack = 2; // próximo ataque: Sementes
+            b.hit_cd = 99.0;
+            b.intro_t = 0.0;
+        }
+        g.update(1.0 / 60.0, &Controls::default());
+        assert_eq!(g.boss.as_ref().unwrap().state, BossState::Seeds);
+        let seeds: Vec<&BossProj> = g.boss_projs.iter().filter(|p| p.kind == BossProjKind::Seed).collect();
+        assert_eq!(seeds.len(), 3, "três sementes por salva (normal)");
+        assert!(seeds.iter().all(|p| p.vx.abs() > 20.0 && p.vy < 0.0), "sementes miram em arco");
+        let mut seeds_gone = false;
+        for _ in 0..220 {
+            g.update(1.0 / 60.0, &Controls::default());
+            if g.boss_projs.iter().all(|p| p.kind != BossProjKind::Seed) {
+                seeds_gone = true;
+                break;
+            }
+        }
+        assert!(seeds_gone, "sementes deveriam sumir ao cair no chão");
+
+        // 3) Investida: avança horizontalmente e atordoa ao bater na parede
+        g.boss_projs.clear();
+        g.player.invuln = 9999.0;
+        let tx_altar = g.world.altar_tile.unwrap().0 as f32;
+        if let Some(b) = g.boss.as_mut() {
+            b.x = (tx_altar + 9.0) * TILE;
+            b.y = (g.world.altar_tile.unwrap().1 as f32 + 1.0) * TILE - BOSS_H - 0.5;
+            b.vx = 0.0;
+            b.vy = 0.0;
+            b.state = BossState::Idle;
+            b.attack_cd = 0.0;
+            b.next_attack = 1; // próximo ataque: Investida
+            b.hit_cd = 99.0;
+            b.facing = -1;
+        }
+        g.update(1.0 / 60.0, &Controls::default());
+        assert_eq!(g.boss.as_ref().unwrap().state, BossState::ChargeWindup);
+        let x0 = g.boss.as_ref().unwrap().x;
+        let mut saw_charge = false;
+        let mut max_speed = 0.0f32;
+        let mut ends_stunned = false;
+        for _ in 0..150 {
+            g.update(1.0 / 60.0, &Controls::default());
+            let b = g.boss.as_ref().unwrap();
+            if b.state == BossState::Charge {
+                saw_charge = true;
+                max_speed = max_speed.max(b.vx.abs());
+            }
+            if saw_charge && b.state == BossState::Stunned {
+                ends_stunned = true;
+                break;
+            }
+        }
+        assert!(saw_charge, "deveria entrar na investida");
+        assert!(max_speed >= 350.0, "investida avança rápido: {max_speed}");
+        assert!(ends_stunned, "bater na parede atordoa o chefe");
+        let x1 = g.boss.as_ref().unwrap().x;
+        assert!((x1 - x0).abs() > 60.0, "avançou horizontalmente: {x0} -> {x1}");
+
+        // 4) Fúria com pouca vida: fica mais agressivo (ataques mais rápidos/fortes)
+        if let Some(b) = g.boss.as_mut() {
+            b.hp = 260; // 33% de 780
+            b.state = BossState::Idle;
+            b.attack_cd = 0.0;
+            b.next_attack = 0;
+            b.vx = 0.0;
+            b.hit_cd = 99.0;
+            b.intro_t = 0.0;
+        }
+        g.update(1.0 / 60.0, &Controls::default());
+        let b = g.boss.as_ref().unwrap();
+        assert!(b.rage, "deveria estar furioso com pouca vida");
+        assert!(g.toasts.iter().any(|t| t.text.contains("furioso")));
+        assert_eq!(b.state, BossState::Roots);
+        assert!(b.state_t <= 1.05, "fúria encurta a duração do ataque: {}", b.state_t);
+        let rage_roots = g.boss_projs.iter().filter(|p| p.kind == BossProjKind::Root).count();
+        assert!(rage_roots >= 5, "fúria aumenta a quantidade de raízes: {rage_roots}");
+
+        // se o jogador foge muito, o chefe recua e some
+        if let Some(b) = g.boss.as_mut() {
+            b.state = BossState::Idle;
+        }
+        g.player.x = (g.boss.as_ref().unwrap().cx() + 80.0 * TILE).min((g.world.w as f32 - 2.0) * TILE);
+        g.update(1.0 / 60.0, &Controls::default());
+        assert!(g.boss.is_none(), "chefe recua quando o jogador foge");
+        assert!(g.toasts.iter().any(|t| t.text.contains("recuou")));
+        assert!(g.boss_projs.is_empty());
+    }
+
+    #[test]
+    fn derrotar_o_arauto_da_recompensas_e_arma_especial() {
+        let mut g = setup_altar_combat(2024);
+        g.inv.add(&g.data, "ancient_seed", 1);
+        assert!(g.interact().is_none());
+        let (ax, ay) = g.world.altar_tile.unwrap();
+        if let Some(b) = g.boss.as_mut() {
+            b.intro_t = 0.0;
+            b.state = BossState::Idle;
+            b.attack_cd = 99.0;
+            b.hp = 1;
+            b.facing = -1;
+            b.x = g.player.x + 18.0;
+            b.y = g.player.y;
+            b.vx = 0.0;
+            b.vy = 0.0;
+            b.hit_swing = 0;
+        }
+        // golpe de espada com a Lâmina das Raízes
+        g.inv.slots[0] = Some(Stack::new("root_blade", 1));
+        g.selected = 0;
+        g.player.facing = 1;
+        g.player.swing_dir = 1;
+        g.player.swing_t = SWING_TIME;
+        g.player.swing_id = g.player.swing_id.wrapping_add(1);
+        g.resolve_swing(14);
+        assert!(g.boss.is_none(), "o chefe deveria ter sido derrotado");
+        assert_eq!(g.stats.bosses_killed, 1);
+        assert!(g.boss_projs.is_empty());
+        let drop_sum = |g: &Game, item: &str| -> u32 {
+            g.drops.iter().filter(|d| d.item == item).map(|d| d.count).sum()
+        };
+        // recompensas caem no chão: madeira, núcleo, acessório e essência
+        assert!(drop_sum(&g, "corrupted_wood") >= 14, "madeira corrompida");
+        assert!(drop_sum(&g, "root_core") >= 1, "núcleo de raiz");
+        assert!(drop_sum(&g, "root_heart") >= 1, "acessório coração de raiz");
+        assert!(drop_sum(&g, "root_essence") >= 2, "material da arma especial");
+        assert!(g.toasts.iter().any(|t| t.text.contains("derrotado")));
+        assert!(g.texts.iter().any(|t| t.text.contains("Derrotado")));
+
+        // recolhe tudo (ímã) e forja a Lâmina das Raízes na bancada
+        for _ in 0..150 {
+            g.update(1.0 / 60.0, &Controls::default());
+        }
+        let total = |g: &Game, item: &str| -> u32 {
+            g.inv.count(item) + g.drops.iter().filter(|d| d.item == item).map(|d| d.count).sum::<u32>()
+        };
+        assert!(total(&g, "corrupted_wood") >= 14);
+        assert!(total(&g, "root_heart") == 1);
+        assert!(total(&g, "root_essence") >= 2);
+        assert!(total(&g, "root_core") >= 1);
+        // limpa o inventário para a receita usar só as recompensas do chefe
+        g.inv.slots = vec![None; crate::inventory::SLOTS];
+        g.inv.add(&g.data, "corrupted_wood", 14);
+        g.inv.add(&g.data, "root_essence", 2);
+        g.inv.add(&g.data, "root_core", 1);
+        // bancada por perto (dentro do alcance de estação: 6 blocos)
+        g.player.x = (ax as f32 + 2.0) * TILE;
+        g.player.y = (ay as f32 + 1.0) * TILE - PH;
+        let (wx, wy) = (ax as i32 + 3, ay as i32);
+        assert_eq!(g.world.tile_i(wx, wy), AIR);
+        g.world.set(wx as usize, wy as usize, WORKBENCH);
+        assert!(g.stations().contains(&"workbench"));
+        let idx = g.data.recipes.iter().position(|r| r.out == "root_blade").expect("receita da Lâmina das Raízes");
+        assert!(g.craft(idx).is_ok(), "deveria forjar a Lâmina das Raízes");
+        assert_eq!(g.inv.count("root_blade"), 1);
+        assert_eq!(g.inv.count("corrupted_wood"), 14 - 6);
+        assert_eq!(g.inv.count("root_essence"), 0);
+        assert_eq!(g.inv.count("root_core"), 0);
+        // a Madeira Corrompida também é um bloco colocável
+        let def = g.data.item("corrupted_wood").unwrap().clone();
+        assert!(def.is_placeable());
+        assert_eq!(tile_by_name(def.tile.as_deref().unwrap()), Some(DEAD_WOOD));
     }
 
     #[test]

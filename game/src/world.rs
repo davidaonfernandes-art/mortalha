@@ -49,7 +49,13 @@ pub const HERB: u8 = 26;
 pub const TRUNK: u8 = 27;
 /// Vidro: bloco decorativo/translúcido feito de areia na fornalha.
 pub const GLASS: u8 = 28;
-pub const NB_TILES: u8 = 29;
+/// Madeira Corrompida: bloco retorcido das raízes do Arauto.
+pub const DEAD_WOOD: u8 = 29;
+/// Raiz gigante decorativa (não é sólida, como o tronco): árvore morta e paredes da estrutura.
+pub const ROOT: u8 = 30;
+/// Altar das Raízes: interagível no subsolo da árvore morta.
+pub const ALTAR: u8 = 31;
+pub const NB_TILES: u8 = 32;
 
 pub struct TileDef {
     pub name: &'static str,
@@ -83,7 +89,7 @@ const fn t(name: &'static str, solid: bool, hardness: f32, drop: &'static str) -
     }
 }
 
-static DEFS: [TileDef; 29] = [
+static DEFS: [TileDef; 32] = [
     /* 0 AIR */ t("air", false, 0.0, ""),
     /* 1 DIRT */ t("dirt", true, 0.25, "dirt"),
     /* 2 GRASS */ t("grass", true, 0.30, "dirt"),
@@ -217,6 +223,29 @@ static DEFS: [TileDef; 29] = [
         platform: false,
     },
     /* 28 GLASS */ t("glass", true, 0.30, "glass"),
+    /* 29 DEAD_WOOD */ t("dead_wood", true, 0.55, "corrupted_wood"),
+    /* 30 ROOT */ TileDef {
+        name: "root",
+        solid: false,
+        hardness: 0.40,
+        min_power: 0.0,
+        drop: "",
+        light: 0,
+        liquid: 0,
+        mineable: true,
+        platform: false,
+    },
+    /* 31 ALTAR */ TileDef {
+        name: "root_altar",
+        solid: true,
+        hardness: 1.0,
+        min_power: 0.0,
+        drop: "",
+        light: 10,
+        liquid: 0,
+        mineable: false,
+        platform: true,
+    },
 ];
 
 pub fn tile_def(id: u8) -> &'static TileDef {
@@ -328,6 +357,8 @@ pub struct World {
     pub day: u32,
     pub biome_at: Vec<Biome>,
     pub surface_at: Vec<usize>,
+    /// Posição (tile x, y) do Altar das Raízes, se a estrutura existir no mundo.
+    pub altar_tile: Option<(usize, usize)>,
 }
 
 impl World {
@@ -352,6 +383,7 @@ impl World {
             day: 1,
             biome_at: vec![Biome::Forest; w],
             surface_at: vec![110; w],
+            altar_tile: None,
         };
         world.build_terrain(&mut rng);
         world.carve_caves(&mut rng);
@@ -362,6 +394,7 @@ impl World {
         world.place_crystals_and_chests(&mut rng);
         world.place_trees(&mut rng);
         world.finish_spawn();
+        world.build_root_altar();
         world.recompute_light();
         world
     }
@@ -931,6 +964,10 @@ impl World {
             if rng.chance(0.30) {
                 items.push(Stack::new("life_crystal", 1));
             }
+            // Semente Antiga: encontrada em baús das cavernas, desperta o chefe no altar
+            if rng.chance(0.14) {
+                items.push(Stack::new("ancient_seed", 1));
+            }
             // evita itens duplicados no mesmo baú (soma as pilhas)
             let mut merged: Vec<Stack> = Vec::new();
             for it in items {
@@ -986,6 +1023,249 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Estrutura natural do primeiro chefe: uma árvore morta gigante com raízes
+    /// enormes na superfície; descendo pelo tronco oco chega-se a uma câmara
+    /// subterrânea aberta com o Altar das Raízes (e um baú com Semente Antiga).
+    /// A câmara não é uma arena fechada: é só terreno escavado no mundo real.
+    pub fn build_root_altar(&mut self) {
+        let w = self.w;
+        let h = self.h;
+        if w < 120 || self.spawn_tile.1 >= h {
+            return;
+        }
+        let (sx, _sy_spawn) = self.spawn_tile;
+        let mut rng = Rng::new(self.seed ^ 0xA17A_2501);
+        // procura uma coluna de floresta a uma distância caminhável do spawn
+        let first_sign = if rng.chance(0.5) { 1i32 } else { -1i32 };
+        let mut bx_opt: Option<usize> = None;
+        'busca: for d in 24..90i32 {
+            for sign in [first_sign, -first_sign] {
+                let cand = sx as i32 + sign * d;
+                if cand < 40 || cand >= w as i32 - 40 {
+                    continue;
+                }
+                let cand = cand as usize;
+                if self.biome_at.get(cand).copied() != Some(Biome::Forest) {
+                    continue;
+                }
+                let sy = self.surface_at[cand];
+                if !(75..=175).contains(&sy) {
+                    continue;
+                }
+                // sem lago/água na superfície e sem paredão muito íngreme
+                if (0..sy).any(|y| self.tiles[y * w + cand] == WATER || self.tiles[y * w + cand] == LAVA) {
+                    continue;
+                }
+                let lo = self.surface_at[cand - 18..=cand + 18].iter().copied().min().unwrap_or(sy);
+                let hi = self.surface_at[cand - 18..=cand + 18].iter().copied().max().unwrap_or(sy);
+                if hi - lo > 34 {
+                    continue;
+                }
+                bx_opt = Some(cand);
+                break 'busca;
+            }
+        }
+        let Some(bx) = bx_opt else { return };
+        let sy = self.surface_at[bx];
+        let half = 20usize; // meia largura da câmara (41 blocos)
+        let cy = (sy + 22).min(HELL_Y - 14); // piso da câmara (subterrâneo raso)
+        let ceil = cy - 9; // teto da câmara (10 blocos de altura)
+        if cy <= ceil + 4 || bx < half + 4 || bx + half + 4 >= w {
+            return;
+        }
+
+        // limpa árvores/folhas comuns ao redor da árvore morta na superfície
+        // (raio maior para não sobrar copa flutuando de árvores vizinhas)
+        for x in bx.saturating_sub(18)..=(bx + 18).min(w - 1) {
+            let s = self.surface_at[x];
+            for y in s.saturating_sub(26)..s.min(h) {
+                let t = self.tiles[y * w + x];
+                if t == TRUNK || t == LEAVES {
+                    self.tiles[y * w + x] = AIR;
+                }
+            }
+        }
+
+        // câmara: escava o interior, garante piso e paredes de pedra (mundo real,
+        // sem bloqueio invisível) e mantém a entrada pelo poço sob o tronco
+        let x0 = bx - half;
+        let x1 = bx + half;
+        for x in (x0 - 1)..=(x1 + 1) {
+            if x >= w {
+                continue;
+            }
+            for y in (ceil - 1)..ceil {
+                self.tiles[y * w + x] = STONE; // teto (será aberto no poço)
+            }
+            for y in ceil..cy {
+                self.tiles[y * w + x] = AIR;
+            }
+            for y in cy..(cy + 4).min(h) {
+                self.tiles[y * w + x] = if y == cy { STONE } else { DIRT };
+            }
+        }
+        for x in [x0 - 1, x1 + 1] {
+            if x < w {
+                for y in (ceil - 1)..(cy + 4).min(h) {
+                    self.tiles[y * w + x] = STONE;
+                }
+            }
+        }
+        // baús/vida gerados dentro da câmara dão lugar à estrutura
+        let (cx0, cx1, cy0, cy1) = ((x0 as i32) - 2, (x1 as i32) + 2, (ceil as i32) - 2, (cy as i32) + 4);
+        self.chests.retain(|&(x, y), _| !(x >= cx0 && x <= cx1 && y >= cy0 && y <= cy1));
+
+        // poço de 3 blocos de largura do tronco oco até a câmara
+        let shaft_bottom = ceil - 1;
+        for y in (sy.saturating_sub(1))..shaft_bottom {
+            for dx in -1i32..=1 {
+                let x = (bx as i32 + dx) as usize;
+                self.tiles[y * w + x] = AIR;
+            }
+        }
+        // paredes do poço: raízes decorativas (não sólidas) e pedra atrás
+        for y in (sy + 1)..shaft_bottom {
+            for dx in [-2i32, 2] {
+                let x = (bx as i32 + dx) as usize;
+                if self.tiles[y * w + x] != AIR || true {
+                    self.tiles[y * w + x] = ROOT;
+                }
+            }
+        }
+        // abre o teto da câmara no poço e garante acesso
+        for dx in -1i32..=1 {
+            let x = (bx as i32 + dx) as usize;
+            for y in (ceil - 1)..ceil {
+                self.tiles[y * w + x] = AIR;
+            }
+            for y in (shaft_bottom.saturating_sub(2))..shaft_bottom {
+                self.tiles[y * w + x] = AIR;
+            }
+        }
+
+        // tronco morto (oco, não sólido) saindo da superfície
+        for y in sy.saturating_sub(13)..sy {
+            for dx in -1i32..=1 {
+                let x = (bx as i32 + dx) as usize;
+                self.tiles[y * w + x] = ROOT;
+            }
+        }
+        // galhos secos no topo
+        let top = sy.saturating_sub(13);
+        for i in 0..6i32 {
+            let lx = bx as i32 - 2 - i;
+            let ly = top as i32 + 1 + i / 2;
+            if lx > 1 && ly > 1 {
+                self.tiles[ly as usize * w + lx as usize] = ROOT;
+                if i % 2 == 0 && lx > 2 {
+                    self.tiles[(ly + 1) as usize * w + (lx - 1) as usize] = ROOT;
+                }
+            }
+            let rx = bx as i32 + 2 + i;
+            let ry = top as i32 + 2 + i / 2;
+            if rx + 1 < w as i32 && ry > 1 {
+                self.tiles[ry as usize * w + rx as usize] = ROOT;
+                if i % 2 == 0 && rx + 1 < w as i32 {
+                    self.tiles[(ry + 1) as usize * w + (rx + 1) as usize] = ROOT;
+                }
+            }
+        }
+        // raízes enormes rastejando pela superfície dos dois lados da árvore
+        for sign in [-1i32, 1] {
+            for d in 2..=17i32 {
+                let xx = bx as i32 + sign * d;
+                if xx < 1 || xx >= w as i32 - 1 {
+                    continue;
+                }
+                let xx = xx as usize;
+                let gy = self.surface_at[xx] as i32;
+                let arch = ((d as f32 - 2.0) / 15.0 * std::f32::consts::PI).sin();
+                let bump = arch * (2.6 + if sign > 0 { 0.8 } else { 0.3 });
+                let yy = gy - 1 - bump.round() as i32;
+                for th in 0..2i32 {
+                    let y = yy + th;
+                    if y > 1 && y < h as i32 {
+                        let i = y as usize * w + xx;
+                        if self.tiles[i] == AIR || self.tiles[i] == LEAVES || self.tiles[i] == TRUNK {
+                            self.tiles[i] = ROOT;
+                        }
+                    }
+                }
+            }
+        }
+
+        // decoração da câmara: pilares/raízes nas laterais e teto (sem fechar o centro)
+        for dx in [-(half as i32 - 4), half as i32 - 4] {
+            let px = (bx as i32 + dx) as usize;
+            for y in (cy - 3)..cy {
+                self.tiles[y * w + px] = DEAD_WOOD;
+            }
+            self.tiles[(cy - 4) * w + px] = ROOT;
+            self.tiles[(cy - 5) * w + px] = ROOT;
+            self.tiles[(cy - 4) * w + (px as i32 - dx.signum()) as usize] = DEAD_WOOD;
+        }
+        for &(dx, len) in &[(-(half as i32) + 5, 3i32), (-(half as i32) + 6, 2), (half as i32 - 5, 3), (half as i32 - 6, 2)] {
+            let px = (bx as i32 + dx) as usize;
+            for k in 0..len {
+                let y = ceil + k as usize;
+                if y < cy {
+                    self.tiles[y * w + px] = DEAD_WOOD;
+                }
+            }
+        }
+        // raízes decorativas nas pontas da câmara
+        for &(dx, dy0, dy1) in &[(-(half as i32 - 1), 3i32, 7i32), (half as i32 - 1, 3, 7), (-(half as i32 - 2), 4, 6), (half as i32 - 2, 4, 6)] {
+            let px = (bx as i32 + dx) as usize;
+            for dy in dy0..=dy1 {
+                let y = cy - dy as usize;
+                if y > ceil {
+                    self.tiles[y * w + px] = ROOT;
+                }
+            }
+        }
+
+        // piso da câmara: altar no centro, baú com Semente Antiga à esquerda
+        for y in cy..(cy + 4).min(h) {
+            for x in x0..=x1 {
+                self.tiles[y * w + x] = if y == cy { STONE } else { DIRT };
+            }
+        }
+        let ax = bx;
+        let ay = cy - 1;
+        self.tiles[ay * w + ax] = ALTAR;
+        self.altar_tile = Some((ax, ay));
+        // baú da estrutura (garante a Semente Antiga para quem chegar ao altar)
+        let chx = bx.saturating_sub(half - 7);
+        let chy = cy - 1;
+        self.tiles[chy * w + chx] = CHEST;
+        self.chests.insert(
+            (chx as i32, chy as i32),
+            Chest {
+                items: vec![
+                    Stack::new("ancient_seed", 1),
+                    Stack::new("torch", 6),
+                    Stack::new("healing_potion", 1),
+                    Stack::new("corrupted_wood", 2),
+                ],
+            },
+        );
+    }
+
+    /// Localiza o altar dentre os tiles (usado ao carregar saves).
+    pub fn find_altar_in_tiles(&mut self) -> bool {
+        self.altar_tile = None;
+        for y in 0..self.h {
+            let row = y * self.w;
+            for x in 0..self.w {
+                if self.tiles[row + x] == ALTAR {
+                    self.altar_tile = Some((x, y));
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn finish_spawn(&mut self) {
@@ -1108,8 +1388,9 @@ impl World {
     }
 
     /// Altura em tiles de um ponto do mundo → categoria de profundidade.
-    pub fn depth_label(&self, y_tile: i32, strings: &crate::data::Data) -> &'static str {
-        let x = 0usize;
+    /// Usa a coluna do próprio ponto (o mundo é largo e a superfície varia).
+    pub fn depth_label(&self, x_tile: i32, y_tile: i32, _strings: &crate::data::Data) -> &'static str {
+        let x = x_tile.clamp(0, self.w.saturating_sub(1) as i32) as usize;
         let sy = self.surface_at.get(x).copied().unwrap_or(110) as i32;
         if y_tile >= HELL_Y as i32 {
             return "hell";
@@ -1271,6 +1552,51 @@ mod tests {
             })
             .count();
         assert!(underground_air > a.w / 3, "colunas com cavernas: {underground_air}");
+    }
+
+    #[test]
+    fn estrutura_do_arauto_tem_arvore_morta_altar_e_semente() {
+        let mut w = World::generate(2024);
+        let (ax, ay) = w.altar_tile.expect("mundo deve ter o Altar das Raízes");
+        assert_eq!(w.get(ax, ay), ALTAR, "tile do altar");
+        // o altar é interagível: não pode ser minerado
+        assert!(!tile_def(ALTAR).mineable);
+        // câmara aberta ao redor do altar e chão sólido (dá para ficar em pé)
+        for dx in -3i32..=3 {
+            let expect = if dx == 0 { ALTAR } else { AIR };
+            assert_eq!(w.tile_i(ax as i32 + dx, ay as i32), expect, "tile ao lado do altar dx={dx}");
+            assert!(tile_def(w.tile_i(ax as i32 + dx, ay as i32 + 1)).solid, "piso sob o altar dx={dx}");
+        }
+        for dy in 1..=6i32 {
+            assert_eq!(w.tile_i(ax as i32, ay as i32 - dy), AIR, "espaço acima do altar dy={dy}");
+        }
+        // o poço sob o tronco morto liga a superfície à câmara sem blocos sólidos
+        let sy = w.surface_at[ax];
+        for y in (sy - 2)..=(ay - 2) {
+            let t = w.tile_i(ax as i32, y as i32);
+            assert!(t == AIR || t == ROOT, "poço bloqueado em y={y}: tile {t}");
+        }
+        // tronco morto e raízes enormes na superfície
+        let roots_near = (0..w.h)
+            .flat_map(|y| ((ax.saturating_sub(16))..=(ax + 16).min(w.w - 1)).map(move |x| (x, y)))
+            .filter(|&(x, y)| w.get(x, y) == ROOT && y < sy + 2)
+            .count();
+        assert!(roots_near > 40, "raízes na superfície: {roots_near}");
+        // baú da estrutura tem a Semente Antiga
+        let has_seed_chest = w.chests.values().any(|c| c.items.iter().any(|s| s.item == "ancient_seed" && s.count >= 1));
+        assert!(has_seed_chest, "baú com Semente Antiga na estrutura");
+        // a semente também aparece em baús de cavernas (itens de baús espalhados)
+        let cave_seeds: u32 = w
+            .chests
+            .iter()
+            .filter(|(&(x, y), _)| (x as usize) < ax.saturating_sub(30) || (x as usize) > ax + 30 || y < ay as i32 - 15)
+            .map(|(_, c)| c.items.iter().filter(|s| s.item == "ancient_seed").map(|s| s.count).sum::<u32>())
+            .sum();
+        assert!(cave_seeds >= 3, "sementes antigas em baús de cavernas: {cave_seeds}");
+        // o altar é localizável pelos tiles (como ao carregar um save)
+        w.altar_tile = None;
+        assert!(w.find_altar_in_tiles());
+        assert_eq!(w.altar_tile, Some((ax, ay)));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Renderização do mundo: cenário (céu, sol/lua, montanhas), tiles, entidades,
 //! iluminação suave por vértices e efeitos.
 
-use crate::game::Game;
+use crate::game::{BossProjKind, BossState, Game};
 use crate::sprites::{enemy_key, item_key, tile_particle_color, Atlas, UvRect};
 use crate::theme;
 use crate::world::*;
@@ -362,7 +362,7 @@ pub fn draw_world(
         if let Some((mx, my)) = cursor_world {
             let tx = (mx / TILE).floor() as i32;
             let ty = (my / TILE).floor() as i32;
-            let reach = g.data.config.reach * TILE + 10.0;
+            let reach = g.reach_px();
             let dist = (((tx as f32 + 0.5) * TILE - g.player.cx()).powi(2) + ((ty as f32 + 0.5) * TILE - g.player.cy()).powi(2)).sqrt();
             if dist <= reach && tx >= 0 && ty >= 0 && (tx as usize) < g.world.w && (ty as usize) < g.world.h {
                 let r = cam.tile_rect(rect, tx, ty);
@@ -429,6 +429,90 @@ pub fn draw_world(
         let h = sh * scale / squash;
         let r = Rect::from_min_size(pos2(feet.x - w * 0.5, feet.y - h + bob), egui::vec2(w, h));
         draw_uv(painter, atlas, uv, r, tint, e.facing < 0);
+    }
+
+    // chefe: O Arauto das Raízes (parte de baixo enterrada no chão)
+    if let Some(b) = &g.boss {
+        let key = "boss:root_herald";
+        let uv = atlas.get(key);
+        let (sw, sh) = atlas.size_of(key);
+        let sink = if b.state == BossState::Intro {
+            (b.intro_t / 1.4).clamp(0.0, 1.0) * 34.0 + 6.0
+        } else {
+            6.0
+        };
+        let shake = if b.state == BossState::ChargeWindup {
+            (t * 58.0).sin() * 1.7
+        } else {
+            0.0
+        };
+        let mut feet = cam.to_screen(rect, b.cx() + shake, b.y + b.h);
+        feet.y += sink * scale;
+        let (squash_w, squash_h) = match b.state {
+            BossState::Charge => (1.06, 0.96),
+            BossState::ChargeWindup => (1.04, 0.94),
+            BossState::Roots | BossState::Seeds => (1.0 + 0.025 * (b.anim * 6.0).sin(), 1.0 - 0.02 * (b.anim * 6.0).sin()),
+            _ => {
+                let br = (b.anim * 2.4).sin();
+                (1.0 - 0.018 * br, 1.0 + 0.018 * br)
+            }
+        };
+        let w = sw * scale * squash_w;
+        let h = sh * scale * squash_h;
+        let mut tint = Color32::WHITE;
+        if b.hurt_t > 0.0 {
+            tint = Color32::from_rgb(255, 160, 140);
+        } else if b.rage {
+            tint = Color32::from_rgb(255, 210, 185);
+        }
+        if b.state == BossState::Intro && ((t * 16.0) as i32) % 2 == 0 {
+            tint = Color32::from_rgba_unmultiplied(255, 255, 255, 185);
+        }
+        let r = Rect::from_min_size(pos2(feet.x - w * 0.5, feet.y - h), egui::vec2(w, h));
+        draw_uv(painter, atlas, uv, r, tint, b.facing < 0);
+        // brilho vermelho do olho (realce quando furioso / atacando)
+        if b.rage || matches!(b.state, BossState::Roots | BossState::Seeds | BossState::ChargeWindup) {
+            let glow = ((t * 9.0).sin() * 0.5 + 0.5) * 0.55 + 0.45;
+            let eye = cam.to_screen(rect, b.cx() - b.facing as f32 * 0.0, b.y + 11.0);
+            let _ = eye;
+            let _ = glow;
+        }
+    }
+    // projéteis do chefe: raízes saindo do chão e sementes em arco
+    for pr in &g.boss_projs {
+        match pr.kind {
+            BossProjKind::Root => {
+                if pr.delay > 0.0 {
+                    let key = "boss:root_mark";
+                    let uv = atlas.get(key);
+                    let pulse = 0.55 + 0.45 * ((t * 15.0 + pr.x * 0.05).sin() * 0.5 + 0.5);
+                    let c = cam.to_screen(rect, pr.x, pr.y);
+                    let size = 16.0 * scale * (0.82 + 0.18 * pulse);
+                    let r = Rect::from_center_size(pos2(c.x, c.y - 3.0 * scale), egui::vec2(size, size * 0.5));
+                    draw_uv(painter, atlas, uv, r, Color32::from_rgba_unmultiplied(255, 130, 95, (pulse * 255.0) as u8), false);
+                } else {
+                    let key = "boss:root";
+                    let uv = atlas.get(key);
+                    let frac = (pr.life / pr.max_life.max(0.01)).clamp(0.0, 1.0);
+                    let grow = ((1.0 - frac) * 7.0).clamp(0.0, 1.0);
+                    let retract = if frac < 0.25 { (frac / 0.25).max(0.25) } else { 1.0 };
+                    let hp = 34.0 * (0.3 + 0.7 * grow) * retract;
+                    let bottom = cam.to_screen(rect, pr.x, pr.y);
+                    let w = 14.0 * scale;
+                    let r = Rect::from_min_size(pos2(bottom.x - w * 0.5, bottom.y - hp * scale), egui::vec2(w, hp * scale));
+                    draw_uv(painter, atlas, uv, r, Color32::WHITE, false);
+                }
+            }
+            BossProjKind::Seed => {
+                let key = "boss:seed";
+                let uv = atlas.get(key);
+                let c = cam.to_screen(rect, pr.x, pr.y);
+                let size = 10.0 * scale;
+                let r = Rect::from_center_size(c, egui::vec2(size, size));
+                let tint = if (pr.anim * 18.0) as i32 % 2 == 0 { Color32::WHITE } else { Color32::from_rgb(255, 225, 160) };
+                draw_uv(painter, atlas, uv, r, tint, false);
+            }
+        }
     }
 
     // jogador

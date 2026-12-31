@@ -18,7 +18,7 @@ data.config = {
   target_fps = 60,
 }
 
--- kinds: block, torch, station, material, life, heal, pickaxe, sword
+-- kinds: block, torch, station, material, life, heal, pickaxe, sword, mirror, accessory
 data.items = {
   -- blocos --------------------------------------------------------------
   { id = "dirt", name = "Terra", kind = "block", tile = "dirt", desc = "Bloco básico do subsolo." },
@@ -35,6 +35,7 @@ data.items = {
   { id = "gold_ore", name = "Minério de Ouro", kind = "block", tile = "gold_ore", desc = "Funde na fornalha." },
   { id = "hellstone_ore", name = "Pedra do Inferno", kind = "block", tile = "hellstone", desc = "Brilha no escuro. Precisa de picareta de ferro ou melhor." },
   { id = "glass", name = "Vidro", kind = "block", tile = "glass", desc = "Feito de areia na fornalha. Serve para janelas e para o Espelho Mágico." },
+  { id = "corrupted_wood", name = "Madeira Corrompida", kind = "block", tile = "dead_wood", desc = "Madeira retorcida das raízes do Arauto das Raízes. Dá para colocar no mundo." },
 
   -- estações e tochas -----------------------------------------------------
   { id = "torch", name = "Tocha", kind = "torch", tile = "torch", light = 14, desc = "Ilumina o escuro. Coloque com o botão direito." },
@@ -54,6 +55,9 @@ data.items = {
   { id = "copper_coin", name = "Moeda de Cobre", kind = "material", desc = "Moeda comum." },
   { id = "silver_coin", name = "Moeda de Prata", kind = "material", desc = "Vale 100 de cobre." },
   { id = "gold_coin", name = "Moeda de Ouro", kind = "material", desc = "Vale 100 de prata." },
+  { id = "ancient_seed", name = "Semente Antiga", kind = "material", desc = "Encontrada em baús das cavernas. Use no Altar das Raízes para despertar O Arauto das Raízes." },
+  { id = "root_core", name = "Núcleo de Raiz", kind = "material", desc = "Pulsa com a energia do Arauto. Material raro do primeiro chefe." },
+  { id = "root_essence", name = "Essência de Raiz", kind = "material", desc = "Seiva brilhante do Arauto. Serve para forjar a Lâmina das Raízes." },
 
   -- vida e cura -----------------------------------------------------------
   { id = "life_crystal", name = "Cristal de Vida", kind = "life", max_hp = 20, heal = 20, max_stack = 30,
@@ -62,6 +66,8 @@ data.items = {
     desc = "Recupera 50 de vida." },
   { id = "magic_mirror", name = "Espelho Mágico", kind = "mirror", max_stack = 1,
     desc = "Use com o botão esquerdo para voltar na hora ao ponto de spawn." },
+  { id = "root_heart", name = "Coração de Raiz", kind = "accessory", max_stack = 1,
+    desc = "Acessório do Arauto. Clique com o botão esquerdo para equipar: alcance +1 bloco e velocidade +12%." },
 
   -- ferramentas -----------------------------------------------------------
   { id = "copper_pickaxe", name = "Picareta de Cobre", kind = "pickaxe", power = 1.0, damage = 3, max_stack = 1,
@@ -79,6 +85,7 @@ data.items = {
   { id = "iron_sword", name = "Espada de Ferro", kind = "sword", damage = 13, max_stack = 1, desc = "Corta slimes e zumbis com facilidade." },
   { id = "gold_sword", name = "Espada de Ouro", kind = "sword", damage = 17, max_stack = 1, desc = "Leve, brilhante e afiada." },
   { id = "molten_sword", name = "Espada Ígnea", kind = "sword", damage = 25, max_stack = 1, desc = "Forjada no fogo do Inferno." },
+  { id = "root_blade", name = "Lâmina das Raízes", kind = "sword", damage = 14, max_stack = 1, desc = "Arma especial forjada com Madeira Corrompida, Essência de Raiz e Núcleo de Raiz." },
 }
 
 -- Receitas: needs = { { item, count }, ... }; station = nil | "workbench" | "furnace" | "anvil"
@@ -107,6 +114,7 @@ data.recipes = {
   { out = "gold_sword", count = 1, needs = { { item = "gold_bar", count = 10 } }, station = "anvil" },
   { out = "molten_pickaxe", count = 1, needs = { { item = "hellstone_bar", count = 14 } }, station = "anvil" },
   { out = "molten_sword", count = 1, needs = { { item = "hellstone_bar", count = 12 } }, station = "anvil" },
+  { out = "root_blade", count = 1, needs = { { item = "corrupted_wood", count = 6 }, { item = "root_essence", count = 2 }, { item = "root_core", count = 1 } }, station = "workbench" },
 }
 
 -- NPCs. move_in: nil (já mora na vila) ou condição para se mudar:
@@ -125,6 +133,7 @@ data.npcs = {
       "À noite aparecem zumbis na superfície. Construa um abrigo com tochas!",
       "Pressione I para abrir o inventário e a lista de criação.",
       "Areia vira vidro na fornalha. Junte vidro, minério de ferro e minério de ouro na bancada para forjar um Espelho Mágico, que leva você de volta ao spawn.",
+      "Dizem que em algum lugar da floresta existe uma árvore morta com raízes enormes. No subterrâneo dela há um altar antigo: uma Semente Antiga achada nas cavernas desperta O Arauto das Raízes.",
     },
   },
   {
@@ -201,6 +210,9 @@ data.strings = {
   npc_talk = "E para conversar",
   chest_open = "E para abrir o baú",
   orb_used = "Vida máxima: {hp}",
+  altar_awaken = "E para despertar O Arauto das Raízes",
+  altar_dormant = "E para examinar o Altar das Raízes",
+  altar_active = "O Arauto das Raízes está desperto!",
   saved = "Jogo salvo.",
   tip_controls = "A/D mover · Espaço pular · Clique esquerdo usar · Clique direito colocar bloco · I inventário · E interagir",
 }

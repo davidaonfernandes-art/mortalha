@@ -576,6 +576,112 @@ pub fn tile_sprite(tile: u8, v: u32) -> Sprite {
             s.set(7, 6, op(0xfff1a8));
             s.set(6, 5, op(0xffe08a));
         }
+        DEAD_WOOD => {
+            // madeira corrompida: fibras retorcidas escuras com veias vermelhas
+            let vu = v as i32;
+            for y in 0..16i32 {
+                for x in 0..16i32 {
+                    let band = ((x + vu * 2 + ((y + vu) / 5) * 2) / 1).rem_euclid(5);
+                    let col = match band {
+                        0 => op(0x1c1116),
+                        1 => op(0x352025),
+                        2 => op(0x4a2a2c),
+                        3 => op(0x593230),
+                        _ => op(0x2a1a20),
+                    };
+                    s.set(x, y, col);
+                }
+            }
+            for _ in 0..3 {
+                let mut x = rng.range(3, 13);
+                let mut y = rng.range(1, 14);
+                for i in 0..4 {
+                    s.set(x, y, if i % 2 == 0 { op(0x8a3038) } else { op(0xb84040) });
+                    x += rng.range(-1, 2);
+                    y += 1;
+                }
+            }
+            // nós e um ou outro espinho dourado
+            if rng.chance(0.6) {
+                let gx = rng.range(4, 12);
+                let gy = rng.range(4, 12);
+                s.set(gx, gy, op(0xe8c34a));
+                s.set(gx + 1, gy, op(0x9a7420));
+            }
+        }
+        ROOT => {
+            // raiz retorcida (não sólida): ocupa o miolo e deixa as bordas transparentes
+            let vu = v as i32;
+            for y in 0..16i32 {
+                let bend = (((y + vu * 3) / 4) % 3) as i32 - 1;
+                for x in 0..16i32 {
+                    let lx = x - bend;
+                    if lx < 3 || lx > 12 {
+                        continue;
+                    }
+                    let edge = lx == 3 || lx == 12;
+                    let col = if edge {
+                        op(0x180e12)
+                    } else {
+                        match lx.rem_euclid(4) {
+                            0 => op(0x241419),
+                            1 => op(0x3e2326),
+                            2 => op(0x56302c),
+                            _ => op(0x7a3a32),
+                        }
+                    };
+                    s.set(x, y, col);
+                }
+            }
+            // veias corrompidas
+            for k in 0..3 {
+                let vx = 5 + rng.range(0, 6) as i32;
+                let vy = rng.range(1, 12) as i32;
+                for i in 0..4 {
+                    s.set(vx, vy + i, if i % 2 == 0 { op(0x8a2f36) } else { op(0x5e2430) });
+                }
+                let _ = k;
+            }
+            // pequenos espinhos dourados
+            if v == 0 || v == 2 {
+                let gx = rng.range(5, 11);
+                let gy = rng.range(3, 12);
+                s.set(gx, gy, op(0xe8c34a));
+                s.set(gx, gy - 1, op(0xffe58a));
+            }
+        }
+        ALTAR => {
+            // altar antigo de pedra e raiz: pedestal com sigilo vermelho pulsante
+            s.rect(1, 12, 14, 4, op(0x241c26));
+            s.hline(1, 12, 14, op(0x4a3a4a));
+            s.rect(3, 9, 10, 3, op(0x33283a));
+            s.hline(3, 9, 10, op(0x5a4658));
+            s.rect(4, 4, 8, 5, op(0x2c2230));
+            s.hline(4, 4, 8, op(0x6a4a58));
+            s.vline(4, 4, 5, op(0x4e3a4a));
+            s.vline(11, 4, 5, op(0x1e1622));
+            // raízes abraçando o pedestal
+            for (rx, ry0, ry1) in [(2i32, 0i32, 3i32), (13, 0, 3), (2, 10, 15), (13, 10, 15)] {
+                for y in ry0..=ry1 {
+                    s.set(rx + (y % 2), y, op(0x3e2326));
+                    s.set(rx + (y % 2) + 1, y, op(0x241419));
+                }
+            }
+            // olho/sigilo vermelho no centro (pulsa com a variação)
+            let glow = match v {
+                0 => (op(0xff3b30), op(0xff8a5a), op(0xa02028)),
+                1 => (op(0xff5a3a), op(0xffc07a), op(0xc02a2a)),
+                _ => (op(0xe02a2a), op(0xff6a4a), op(0x7a1820)),
+            };
+            s.rect(6, 5, 4, 3, glow.2);
+            s.rect(7, 5, 2, 3, glow.0);
+            s.set(7, 6, glow.1);
+            s.set(8, 5, glow.1);
+            for (tx, ty) in [(6i32, 3i32), (9, 3), (4, 6), (11, 6)] {
+                s.set(tx, ty, op(0xe8c34a));
+                s.set(tx, ty - 1, op(0xffe58a));
+            }
+        }
         GLASS => {
             // painel de vidro translúcido: moldura clara e reflexos diagonais
             let body = oa(0xb8e2f0, 145);
@@ -1393,6 +1499,330 @@ fn demon_sprite() -> Sprite {
     s
 }
 
+
+/// O Arauto das Raízes: criatura grande (mas não gigantesca), corpo de raízes
+/// retorcidas, um olho vermelho no centro da cabeça, espinhos dourados e a
+/// parte de baixo enterrada no chão. Olha para a direita (o renderer espelha).
+fn herald_sprite() -> Sprite {
+    let mut s = Sprite::new(44, 48);
+    let (w, h) = (44i32, 48i32);
+    let root_edge = op(0x140c10);
+    let root_d = op(0x241419);
+    let root = op(0x3a2226);
+    let root_m = op(0x4e2c2c);
+    let root_hi = op(0x6a3a34);
+    let vein = op(0x8a2f36);
+    let vein_hi = op(0xc04a44);
+    let gold = op(0xe8c34a);
+    let gold_hi = op(0xffe58a);
+    let gold_d = op(0x9a7420);
+    let socket = op(0x120a0e);
+    let eye_dark = op(0x6a1418);
+    let eye = op(0xf02a2a);
+    let eye_hi = op(0xff7a4a);
+    let eye_core = op(0xffd9a8);
+    let pupil = op(0x2a0608);
+
+    // 1) raízes da base (parte enterrada): leques saindo do tronco para os lados/baixo
+    let bases: [((f32, f32), (f32, f32), (f32, f32), f32); 8] = [
+        ((17.0, 37.0), (11.0, 52.0), (4.0, 45.0), 3.4),
+        ((19.0, 39.0), (16.0, 53.0), (9.0, 49.0), 2.8),
+        ((25.0, 37.0), (32.0, 52.0), (40.0, 44.0), 3.4),
+        ((27.0, 39.0), (31.0, 53.0), (38.0, 49.0), 2.8),
+        ((21.0, 40.0), (20.0, 54.0), (16.0, 51.0), 2.4),
+        ((24.0, 40.0), (26.0, 54.0), (30.0, 50.0), 2.4),
+        ((22.0, 40.0), (21.0, 52.0), (22.0, 48.0), 2.6),
+        ((23.0, 40.0), (24.0, 52.0), (23.0, 48.0), 2.6),
+    ];
+    for &(p0, p1, p2, r) in &bases {
+        for y in 30..h {
+            for x in 0..w {
+                let d = dist_bez(x as f32 + 0.5, y as f32 + 0.5, p0, p1, p2);
+                if d < r {
+                    let col = if d > r - 0.9 { root_edge } else if y > 46 { root_d } else if d > r * 0.45 { root } else { root_m };
+                    s.set(x, y, col);
+                }
+            }
+        }
+    }
+    // 2) braços/raízes laterais erguidos (espécie de galhos- braços)
+    let arms: [((f32, f32), (f32, f32), (f32, f32), f32); 4] = [
+        ((14.0, 24.0), (3.0, 25.0), (5.0, 12.0), 3.0),
+        ((15.0, 22.0), (7.0, 15.0), (10.0, 7.0), 2.0),
+        ((31.0, 24.0), (42.0, 26.0), (39.0, 10.0), 3.0),
+        ((30.0, 22.0), (38.0, 14.0), (34.0, 6.0), 2.0),
+    ];
+    for &(p0, p1, p2, r) in &arms {
+        for y in 2..34 {
+            for x in 0..w {
+                let d = dist_bez(x as f32 + 0.5, y as f32 + 0.5, p0, p1, p2);
+                if d < r {
+                    let col = if d > r - 0.9 { root_edge } else if d > r * 0.5 { root } else { root_hi };
+                    s.set(x, y, col);
+                }
+            }
+        }
+    }
+    // 3) tronco/corpo: massa de raízes entrelaçadas (elipse vertical)
+    for y in 10..43i32 {
+        for x in 7..38i32 {
+            let dx = x as f32 + 0.5 - 22.0;
+            let dy = y as f32 + 0.5 - 26.5;
+            if (dx / 12.2).powi(2) + (dy / 16.0).powi(2) <= 1.0 {
+                let strand = ((dx * 0.42 + (dy * 0.16).sin() * 2.2).sin() * 0.5 + 0.5);
+                let col = if strand > 0.72 {
+                    root_hi
+                } else if strand > 0.48 {
+                    root_m
+                } else if strand > 0.24 {
+                    root
+                } else {
+                    root_d
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // contorno/veios no corpo
+    for y in 12..42i32 {
+        for x in 8..37i32 {
+            let dx = x as f32 + 0.5 - 22.0;
+            let dy = y as f32 + 0.5 - 26.5;
+            let e = (dx / 12.2).powi(2) + (dy / 16.0).powi(2);
+            if e > 0.86 && e <= 1.0 && dx > -3.0 {
+                s.set(x, y, root_edge);
+            }
+        }
+    }
+    // veios vermelhos subindo pelo tronco
+    for (x0, y0, len) in [(15i32, 30i32, 9i32), (24, 32, 8), (29, 27, 9), (19, 19, 7), (27, 18, 6)] {
+        let mut x = x0;
+        for i in 0..len {
+            let y = y0 + i;
+            s.set(x, y, if i % 3 == 0 { vein_hi } else { vein });
+            if i % 2 == 0 && i > 0 {
+                x += if x < 22 { 1 } else { -1 };
+                s.set(x, y, vein);
+            }
+        }
+    }
+    // 4) cabeça: elipse de madeira retorcida
+    for y in 1..24i32 {
+        for x in 8..37i32 {
+            let dx = x as f32 + 0.5 - 22.0;
+            let dy = y as f32 + 0.5 - 12.5;
+            if (dx / 10.7).powi(2) + (dy / 10.2).powi(2) <= 1.0 {
+                let e = (dx / 10.7).powi(2) + (dy / 10.2).powi(2);
+                let strand = ((dx * 0.5 + dy * 0.22).sin() * 0.5 + 0.5);
+                let col = if e > 0.86 {
+                    root_edge
+                } else if dy < -4.0 && dx < 2.0 {
+                    root_hi
+                } else if strand > 0.55 {
+                    root_m
+                } else {
+                    root
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // galhos/chifres no topo da cabeça
+    for &(sx, sy, ex, ey) in &[(15i32, 4i32, 10i32, 0i32), (17, 3, 15, 0), (27, 3, 30, 0), (29, 4, 34, 1)] {
+        let steps = 6;
+        for i in 0..=steps {
+            let f = i as f32 / steps as f32;
+            let x = sx as f32 + (ex - sx) as f32 * f;
+            let y = sy as f32 + (ey - sy) as f32 * f;
+            s.set(x.round() as i32, y.round() as i32, root);
+            s.set(x.round() as i32, y.round() as i32 + 1, root_d);
+        }
+    }
+    // 5) o olho vermelho único no centro da cabeça
+    for y in 4..22i32 {
+        for x in 11..34i32 {
+            let dx = x as f32 + 0.5 - 22.0;
+            let dy = y as f32 + 0.5 - 12.5;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d < 6.6 {
+                s.set(x, y, socket);
+            }
+        }
+    }
+    for y in 5..21i32 {
+        for x in 12..33i32 {
+            let dx = x as f32 + 0.5 - 22.0;
+            let dy = y as f32 + 0.5 - 12.5;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d < 5.0 {
+                let col = if d > 4.3 {
+                    eye_dark
+                } else if dx + dy < -2.2 {
+                    eye_hi
+                } else if dx + dy > 2.4 {
+                    eye_dark
+                } else {
+                    eye
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // pupila vertical e brilho
+    s.rect(21, 9, 2, 7, pupil);
+    s.set(21, 12, eye_core);
+    s.set(22, 12, eye_hi);
+    s.set(20, 10, eye_core);
+    s.set(24, 14, eye_hi);
+    // pálpebra de raiz por cima do olho
+    for x in 15..30i32 {
+        let t = (x as f32 - 15.0) / 14.0;
+        let yy = 7.0 - (t * std::f32::consts::PI).sin() * 2.0;
+        s.set(x, yy.round() as i32, root_m);
+        s.set(x, yy.round() as i32 - 1, root_hi);
+    }
+    // 6) espinhos dourados pequenos: ombros, corpo e laterais da cabeça
+    let thorns: &[(i32, i32, i32)] = &[
+        // (x, y, orientação: 0=cima, 1=baixo, 2=esq, 3=dir)
+        (11, 19, 2), (8, 20, 2), (33, 19, 3), (36, 20, 3),
+        (10, 28, 2), (9, 29, 2), (34, 28, 3), (35, 29, 3),
+        (13, 35, 2), (31, 35, 3), (20, 4, 0), (24, 4, 0),
+        (13, 11, 2), (31, 11, 3), (22, 0, 0),
+    ];
+    for &(x, y, dir) in thorns {
+        match dir {
+            0 => {
+                s.set(x, y, gold_hi);
+                s.set(x, y + 1, gold);
+                s.set(x, y + 2, gold_d);
+                s.set(x - 1, y + 2, gold_d);
+                s.set(x + 1, y + 2, gold_d);
+            }
+            2 => {
+                s.set(x, y, gold_hi);
+                s.set(x - 1, y, gold);
+                s.set(x - 2, y, gold_d);
+                s.set(x - 2, y - 1, gold_d);
+                s.set(x - 2, y + 1, gold_d);
+            }
+            3 => {
+                s.set(x, y, gold_hi);
+                s.set(x + 1, y, gold);
+                s.set(x + 2, y, gold_d);
+                s.set(x + 2, y - 1, gold_d);
+                s.set(x + 2, y + 1, gold_d);
+            }
+            _ => {
+                s.set(x, y, gold_d);
+                s.set(x, y - 1, gold);
+                s.set(x, y - 2, gold_hi);
+            }
+        }
+    }
+    s
+}
+
+/// Raiz que irrompe do chão (projétil ativo do ataque "Raízes").
+fn root_spike_sprite() -> Sprite {
+    let mut s = Sprite::new(14, 36);
+    let edge = op(0x140c10);
+    let dark = op(0x241419);
+    let body = op(0x3e2326);
+    let mid = op(0x56302c);
+    let hi = op(0x7a3a32);
+    let vein = op(0xb83a3a);
+    let gold = op(0xe8c34a);
+    let gold_hi = op(0xffe58a);
+    for y in 0..36i32 {
+        let t = 1.0 - y as f32 / 35.0; // 0 na base, 1 na ponta
+        let cx = 7.0 + (t * 7.5 + 0.6).sin() * 1.9 * (1.0 - t * 0.4);
+        let half = 1.2 + (1.0 - t) * 3.0;
+        for x in 0..14i32 {
+            let d = ((x as f32 + 0.5) - cx).abs();
+            if d <= half {
+                let col = if d > half - 0.9 {
+                    edge
+                } else if (x as f32 + 0.5) < cx - half * 0.3 {
+                    hi
+                } else if (x as f32 + 0.5) > cx + half * 0.2 {
+                    dark
+                } else {
+                    if y % 5 == 2 && d < half * 0.5 { vein } else { body }
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // ponta afiada vermelha
+    for i in 0..6 {
+        s.set(7 + (i / 4), i, if i < 3 { vein } else { mid });
+        s.set(6 + (i / 4), i, hi);
+    }
+    // espinhos dourados laterais
+    for (x, y) in [(2i32, 22i32), (11, 26), (3, 29), (10, 16)] {
+        s.set(x, y, gold_hi);
+        s.set(x + if x < 7 { -1 } else { 1 }, y, gold);
+    }
+    s
+}
+
+/// Marca no chão antes da raiz sair (aviso do ataque).
+fn root_mark_sprite() -> Sprite {
+    let mut s = Sprite::new(16, 8);
+    let crack = op(0x1a1014);
+    let glow = op(0xd84038);
+    let glow_hi = op(0xff7a4a);
+    let dirt = op(0x3e2326);
+    for y in 1..8i32 {
+        for x in 0..16i32 {
+            let dx = (x as f32 + 0.5 - 8.0) / 7.0;
+            let dy = (y as f32 + 0.5 - 6.0) / 3.2;
+            if dx * dx + dy * dy < 1.0 {
+                s.set(x, y, if dx * dx + dy * dy > 0.62 { crack } else { dirt });
+            }
+        }
+    }
+    for (x, y) in [(4i32, 5i32), (5, 4), (6, 5), (7, 4), (8, 5), (9, 4), (10, 5), (11, 6), (7, 6), (8, 4)] {
+        s.set(x, y, if x % 3 == 0 { glow_hi } else { glow });
+    }
+    s
+}
+
+/// Semente-projétil do ataque "Sementes" (dourada, com brilho vermelho).
+fn seed_proj_sprite() -> Sprite {
+    let mut s = Sprite::new(10, 10);
+    let edge = op(0x3a2410);
+    let body = op(0x8a5a2a);
+    let hi = op(0xe8c34a);
+    let red = op(0xff5a3a);
+    for y in 0..10i32 {
+        for x in 0..10i32 {
+            let dx = x as f32 + 0.5 - 5.0;
+            let dy = y as f32 + 0.5 - 5.0;
+            // semente oval inclinada
+            let rx = dx * 0.82 + dy * 0.57;
+            let ry = -dx * 0.57 + dy * 0.82;
+            let e = (rx / 3.4).powi(2) + (ry / 2.2).powi(2);
+            if e <= 1.0 {
+                let col = if e > 0.72 {
+                    edge
+                } else if dx + dy < -1.6 {
+                    hi
+                } else if dx + dy > 1.2 {
+                    op(0x6a4423)
+                } else {
+                    body
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    s.set(4, 5, red);
+    s.set(5, 4, red);
+    s.set(3, 4, hi);
+    s
+}
+
 // Itens --------------------------------------------------------------------------
 
 fn pickaxe_sprite(main: [u8; 4], hi: [u8; 4], dark: [u8; 4]) -> Sprite {
@@ -1634,6 +2064,181 @@ fn mirror_sprite() -> Sprite {
     s
 }
 
+
+/// Semente Antiga: item das cavernas usado no Altar das Raízes.
+fn ancient_seed_sprite() -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let edge = op(0x3a2410);
+    let body = op(0x8a5a2a);
+    let dark = op(0x5a3a1c);
+    let hi = op(0xe8c34a);
+    let red = op(0xe83a3a);
+    let red_hi = op(0xff9a6a);
+    for y in 0..16i32 {
+        for x in 0..16i32 {
+            let dx = x as f32 + 0.5 - 8.0;
+            let dy = y as f32 + 0.5 - 8.5;
+            let rx = dx * 0.78 + dy * 0.62;
+            let ry = -dx * 0.62 + dy * 0.78;
+            let e = (rx / 5.4).powi(2) + (ry / 3.6).powi(2);
+            if e <= 1.0 {
+                let col = if e > 0.78 {
+                    edge
+                } else if dx + dy < -2.2 {
+                    hi
+                } else if dx + dy > 2.0 {
+                    dark
+                } else {
+                    body
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // fenda vermelha pulsante no centro
+    s.rect(7, 6, 2, 5, red);
+    s.set(7, 7, red_hi);
+    s.set(8, 8, edge);
+    s.set(6, 9, red);
+    s.set(9, 8, red);
+    // broto/raizinha no topo
+    s.set(9, 2, hi);
+    s.set(10, 1, op(0xffe58a));
+    s.set(11, 2, hi);
+    s.set(10, 3, body);
+    s
+}
+
+/// Núcleo de Raiz: orbe escuro com núcleo vermelho e raízes ao redor.
+fn root_core_sprite() -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let edge = op(0x140c10);
+    let root = op(0x3a2226);
+    let root_hi = op(0x6a3a34);
+    let red_d = op(0x7a1820);
+    let red = op(0xf02a2a);
+    let red_hi = op(0xff8a5a);
+    let core = op(0xffd9a8);
+    // raízes saindo do orbe
+    for &(x, y) in &[(2i32, 3i32), (3, 4), (13, 12), (12, 13), (13, 3), (2, 12)] {
+        s.set(x, y, root);
+        s.set(x + if x < 8 { 1 } else { -1 }, y + if y < 8 { 1 } else { -1 }, root_hi);
+    }
+    for y in 0..16i32 {
+        for x in 0..16i32 {
+            let dx = x as f32 + 0.5 - 8.0;
+            let dy = y as f32 + 0.5 - 8.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d < 5.8 {
+                let col = if d > 5.0 {
+                    edge
+                } else if d > 4.0 {
+                    if dx + dy < -1.2 { root_hi } else { root }
+                } else if d > 2.2 {
+                    if dx + dy < -0.8 { red } else { red_d }
+                } else {
+                    if dx < -0.5 && dy < -0.5 { core } else { red_hi }
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    s.set(8, 8, edge);
+    s.set(7, 8, red_hi);
+    s.set(6, 4, op(0xffffff));
+    s
+}
+
+/// Coração de Raiz (acessório): coração vermelho de raiz com espinhos dourados.
+fn root_heart_sprite() -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let edge = op(0x2a0c10);
+    let dark = op(0x6a141c);
+    let body = op(0xc02a2a);
+    let hi = op(0xff6a5a);
+    let core = op(0xffc2a0);
+    let root = op(0x3a2226);
+    let gold = op(0xe8c34a);
+    let gold_hi = op(0xffe58a);
+    for y in 0..16i32 {
+        for x in 0..16i32 {
+            let dx = x as f32 + 0.5 - 8.0;
+            // formato de coração (dois lobos em cima, ponta embaixo)
+            let yy = y as f32 + 0.5;
+            let lobe = ((dx.abs() - 2.7).powi(2) + (yy - 5.2).powi(2)).sqrt();
+            let in_lobe = lobe < 3.1;
+            let in_tip = yy >= 6.0 && yy < 14.0 && dx.abs() < (14.0 - yy) * 0.78;
+            if in_lobe || in_tip {
+                let col = if dx < -1.5 && yy < 7.5 {
+                    hi
+                } else if dx > 1.5 && yy > 8.0 {
+                    dark
+                } else if yy < 5.0 || (yy < 6.5 && dx.abs() < 2.0) {
+                    edge
+                } else {
+                    body
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    s.set(6, 5, core);
+    s.set(7, 4, core);
+    s.set(6, 4, op(0xffe0d0));
+    // raízes na ponta e espinhos dourados dos lados
+    s.set(8, 14, root);
+    s.set(7, 13, root);
+    s.set(9, 13, root);
+    for &(x, y) in &[(3i32, 7i32), (12, 7), (5, 11), (10, 11), (7, 1), (9, 1)] {
+        s.set(x, y, gold_hi);
+        s.set(x + 1, y, gold);
+    }
+    s
+}
+
+/// Essência de Raiz: frasco com seiva brilhante (material da Lâmina das Raízes).
+fn root_essence_sprite() -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let glass = oa(0xcfe8d8, 170);
+    let glass_d = oa(0x7a9a86, 200);
+    let cork = op(0x8a6a3a);
+    let cork_hi = op(0xc09a5a);
+    let sap_d = op(0x6a3a1a);
+    let sap = op(0xd88a2a);
+    let sap_hi = op(0xffe08a);
+    let glow = op(0x9ad04a);
+    // gargalo e rolha
+    s.rect(6, 1, 4, 2, cork);
+    s.set(6, 1, cork_hi);
+    s.set(8, 2, cork_hi);
+    s.rect(6, 3, 4, 2, glass);
+    // corpo do frasco
+    for y in 5..15i32 {
+        for x in 0..16i32 {
+            let dx = x as f32 + 0.5 - 8.0;
+            let dy = y as f32 + 0.5 - 10.0;
+            if (dx / 5.0).powi(2) + (dy / 4.6).powi(2) <= 1.0 {
+                let col = if (dx / 4.4).powi(2) + (dy / 4.0).powi(2) > 1.0 {
+                    if dx < -1.0 { glass } else { glass_d }
+                } else if y >= 8 {
+                    if dx < -1.4 && dy < 0.5 { sap_hi } else if dx > 1.6 { sap_d } else { sap }
+                } else {
+                    glass
+                };
+                s.set(x, y, col);
+            }
+        }
+    }
+    // brilho e faísca verde-dourada
+    s.set(6, 6, op(0xffffff));
+    s.set(7, 6, op(0xffffff));
+    s.set(5, 7, glass);
+    s.set(11, 11, glow);
+    s.set(10, 9, sap_hi);
+    s.set(8, 12, sap_hi);
+    s
+}
+
 fn potion_sprite() -> Sprite {
     let mut s = Sprite::new(16, 16);
     let glass = op(0xb8dcec);
@@ -1726,6 +2331,9 @@ pub fn tile_particle_color(tile: u8) -> [f32; 3] {
         MUSHROOM => 0xc2383e,
         HERB => 0x4f9a47,
         GLASS => 0xb8e2f0,
+        DEAD_WOOD => 0x4a2a2c,
+        ROOT => 0x5a3030,
+        ALTAR => 0xd84038,
         _ => 0x888888,
     };
     [((hex >> 16) & 0xff) as f32 / 255.0, ((hex >> 8) & 0xff) as f32 / 255.0, (hex & 0xff) as f32 / 255.0]
@@ -1753,6 +2361,10 @@ pub fn sprite_list() -> Vec<(String, Sprite)> {
     list.push(("enemy:zombie".into(), zombie_sprite()));
     list.push(("enemy:bat".into(), bat_sprite()));
     list.push(("enemy:demon".into(), demon_sprite()));
+    list.push(("boss:root_herald".into(), herald_sprite()));
+    list.push(("boss:root".into(), root_spike_sprite()));
+    list.push(("boss:root_mark".into(), root_mark_sprite()));
+    list.push(("boss:seed".into(), seed_proj_sprite()));
 
     let copper = (op(0xd07a3e), op(0xf0a060), op(0x7a3f1c));
     let iron = (op(0xc9ccd6), op(0xeff2fa), op(0x6f7480));
@@ -1781,6 +2393,11 @@ pub fn sprite_list() -> Vec<(String, Sprite)> {
     list.push(("item:life_crystal".into(), tile_sprite(LIFE_CRYSTAL, 0)));
     list.push(("item:healing_potion".into(), potion_sprite()));
     list.push(("item:magic_mirror".into(), mirror_sprite()));
+    list.push(("item:ancient_seed".into(), ancient_seed_sprite()));
+    list.push(("item:root_core".into(), root_core_sprite()));
+    list.push(("item:root_heart".into(), root_heart_sprite()));
+    list.push(("item:root_essence".into(), root_essence_sprite()));
+    list.push(("item:root_blade".into(), sword_sprite(op(0x6a3a3a), op(0xe86a4a), op(0x2e181a), op(0xc9a23a))));
     list
 }
 
@@ -1933,6 +2550,20 @@ mod tests {
             let s = map.get(n).unwrap_or_else(|| panic!("faltou {n}"));
             let opaque = s.px.iter().filter(|p| p[3] > 0).count();
             assert!(opaque > 40, "{n} tem poucos pixels: {opaque}");
+        }
+        // chefe e seus projéteis
+        let herald = map.get("boss:root_herald").expect("sprite do Arauto das Raízes");
+        assert_eq!((herald.w, herald.h), (44, 48), "Arauto 44x48");
+        let opaque = herald.px.iter().filter(|p| p[3] > 0).count();
+        assert!(opaque > 900, "Arauto com poucos pixels: {opaque}");
+        for n in ["boss:root", "boss:root_mark", "boss:seed"] {
+            let s = map.get(n).unwrap_or_else(|| panic!("faltou {n}"));
+            assert!(s.px.iter().filter(|p| p[3] > 0).count() > 20, "{n} vazio");
+        }
+        for n in ["item:ancient_seed", "item:root_core", "item:root_heart", "item:root_essence", "item:root_blade"] {
+            let s = map.get(n).unwrap_or_else(|| panic!("faltou {n}"));
+            let opaque = s.px.iter().filter(|p| p[3] > 0).count();
+            assert!(opaque > 25, "{n} tem poucos pixels: {opaque}");
         }
         // personagens com 16 colunas
         for n in ["npc:guide", "npc:merchant", "npc:blacksmith", "npc:cleric", "enemy:slime", "enemy:zombie"] {

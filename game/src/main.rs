@@ -185,6 +185,8 @@ enum CapStage {
     ChestPrep,
     SwordPrep,
     MinePrep,
+    AltarPrep,
+    BossPrep,
     Done,
 }
 
@@ -403,6 +405,27 @@ impl App {
         }
         let ptx = (px / world::TILE).floor() as i32;
         let pty = (py / world::TILE).floor() as i32;
+        // Altar das Raízes (chefe)
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let (tx, ty) = (ptx + dx, pty + dy);
+                if g.world.tile_i(tx, ty) == world::ALTAR {
+                    let d = (((tx as f32 + 0.5) * world::TILE - px).powi(2)
+                        + ((ty as f32 + 0.5) * world::TILE - py).powi(2))
+                    .sqrt();
+                    if d < 44.0 {
+                        let key = if g.boss.is_some() {
+                            "altar_active"
+                        } else if g.inv.count("ancient_seed") > 0 {
+                            "altar_awaken"
+                        } else {
+                            "altar_dormant"
+                        };
+                        return Some(g.data.s(key).to_string());
+                    }
+                }
+            }
+        }
         for dy in -2..=2 {
             for dx in -2..=2 {
                 if g.world.tile_i(ptx + dx, pty + dy) == world::CHEST {
@@ -454,7 +477,7 @@ impl App {
             }
             CapStage::InventoryPrep => {
                 if let Some(g) = self.game.as_mut() {
-                    let grants: [(&str, u32); 23] = [
+                    let grants: [(&str, u32); 29] = [
                         ("wood", 24),
                         ("planks", 30),
                         ("sand", 12),
@@ -469,7 +492,7 @@ impl App {
                         ("gel", 14),
                         ("mushroom", 4),
                         ("herb", 3),
-                        ("silver_coin", 18),
+                        ("silver_coin", 14),
                         ("healing_potion", 2),
                         ("life_crystal", 1),
                         ("iron_pickaxe", 1),
@@ -478,6 +501,12 @@ impl App {
                         ("molten_sword", 1),
                         ("magic_mirror", 1),
                         ("copper_ore", 24),
+                        ("corrupted_wood", 14),
+                        ("ancient_seed", 1),
+                        ("root_core", 1),
+                        ("root_heart", 1),
+                        ("root_essence", 2),
+                        ("root_blade", 1),
                     ];
                     for (item, n) in grants {
                         if g.data.item(item).is_some() {
@@ -640,6 +669,94 @@ impl App {
                     }
                     equip(&mut g.inv.slots, 0, "iron_pickaxe");
                     g.selected = 0;
+                }
+                self.snap_camera(ctx);
+            }
+            CapStage::AltarPrep => {
+                // vista da estrutura na superfície: árvore morta + raízes enormes
+                self.ui_state.dialogue = None;
+                self.ui_state.inventory_open = false;
+                if let Some(g) = self.game.as_mut() {
+                    g.toasts.clear();
+                    g.enemies.clear();
+                    g.boss = None;
+                    g.boss_projs.clear();
+                    if g.world.altar_tile.is_none() {
+                        g.world.find_altar_in_tiles();
+                    }
+                    if let Some((ax, _ay)) = g.world.altar_tile {
+                        let tx = (ax + 3).min(g.world.w - 3);
+                        let sy = g.world.surface_at[tx];
+                        let mut ty = sy;
+                        while ty + 3 < g.world.h {
+                            let here = world::tile_def(g.world.tile_i(tx as i32, ty as i32)).solid;
+                            // raízes decorativas (ROOT) não são sólidas e podem passar por cima do chão
+                            let up1 = !world::tile_def(g.world.tile_i(tx as i32, ty as i32 - 1)).solid;
+                            let up2 = !world::tile_def(g.world.tile_i(tx as i32, ty as i32 - 2)).solid;
+                            if here && up1 && up2 {
+                                break;
+                            }
+                            ty += 1;
+                        }
+                        g.player.x = tx as f32 * world::TILE + world::TILE * 0.5 - game::PW * 0.5;
+                        g.player.y = ty as f32 * world::TILE - game::PH - 0.5;
+                        g.player.vx = 0.0;
+                        g.player.vy = 0.0;
+                        g.player.facing = -1;
+                        g.player.on_ground = true;
+                        g.player.fall_peak = 0.0;
+                        g.player.invuln = 9999.0;
+                        g.player.dead = false;
+                        g.player.hp = g.player.max_hp as f32;
+                        equip(&mut g.inv.slots, 0, "iron_pickaxe");
+                        g.selected = 0;
+                        g.world.recompute_light();
+                    }
+                }
+                self.snap_camera(ctx);
+            }
+            CapStage::BossPrep => {
+                self.ui_state.dialogue = None;
+                self.ui_state.inventory_open = false;
+                if let Some(g) = self.game.as_mut() {
+                    g.toasts.clear();
+                    if g.world.altar_tile.is_none() {
+                        g.world.find_altar_in_tiles();
+                    }
+                    if let Some((ax, ay)) = g.world.altar_tile {
+                        let floor_y = (ay as f32 + 1.0) * world::TILE;
+                        // tochas para iluminar a câmara do altar na foto
+                        for dx in [-12i32, -6, 5, 12] {
+                            let tx = ax as i32 + dx;
+                            let ty = ay as i32;
+                            if tx > 1 && ty > 1 && (tx as usize) < g.world.w - 1 && g.world.tile_i(tx, ty) == world::AIR {
+                                g.world.set(tx as usize, ty as usize, world::TORCH);
+                            }
+                        }
+                        g.player.x = (ax as f32 - 2.0) * world::TILE;
+                        g.player.y = floor_y - game::PH - 0.5;
+                        g.player.vx = 0.0;
+                        g.player.vy = 0.0;
+                        g.player.facing = 1;
+                        g.player.on_ground = true;
+                        g.player.fall_peak = 0.0;
+                        g.player.invuln = 9999.0;
+                        g.player.dead = false;
+                        g.player.hp = g.player.max_hp as f32;
+                        g.enemies.clear();
+                        g.summon_boss(ax as i32, ay as i32);
+                        if let Some(b) = g.boss.as_mut() {
+                            // posiciona o chefe um pouco mais perto e olhando para o jogador
+                            b.state = game::BossState::Roots;
+                            b.intro_t = 0.0;
+                            b.facing = -1;
+                            b.attack_cd = 1.0;
+                        }
+                        g.boss_capture_attacks();
+                        equip(&mut g.inv.slots, 1, "root_blade");
+                        g.selected = 1;
+                        g.world.recompute_light();
+                    }
                 }
                 self.snap_camera(ctx);
             }
@@ -839,7 +956,18 @@ impl App {
                     });
                 }
                 if dt > 0.19 {
-                    request = Some(("10-picareta.png", CapStage::Done));
+                    request = Some(("10-picareta.png", CapStage::AltarPrep));
+                }
+            }
+            CapStage::AltarPrep => {
+                if dt > 0.8 {
+                    request = Some(("13-estrutura.png", CapStage::BossPrep));
+                }
+            }
+            CapStage::BossPrep => {
+                // chefe no ataque de Raízes com sementes no ar (foto de divulgação)
+                if dt > 0.74 {
+                    request = Some(("12-boss.png", CapStage::Done));
                 }
             }
             CapStage::Done => {
@@ -853,7 +981,7 @@ impl App {
 
         if let Some((name, after)) = request {
             // as capturas de jogo não devem mostrar avisos antigos (mudanças de NPC etc.)
-            if matches!(name, "02-jogo.png" | "05-inferno.png" | "06-caverna.png" | "08-bau.png" | "09-espada.png" | "10-picareta.png") {
+            if matches!(name, "02-jogo.png" | "05-inferno.png" | "06-caverna.png" | "08-bau.png" | "09-espada.png" | "10-picareta.png" | "12-boss.png" | "13-estrutura.png") {
                 if let Some(g) = self.game.as_mut() {
                     g.toasts.clear();
                 }

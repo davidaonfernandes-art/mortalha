@@ -554,6 +554,8 @@ fn item_tooltip(ui: &mut Ui, data: &Data, item: &str) {
             "material" => "Material",
             "life" => "Vida",
             "heal" => "Cura",
+            "mirror" => "Item mágico",
+            "accessory" => "Acessório",
             _ => "",
         };
         ui.set_max_width(260.0);
@@ -606,16 +608,61 @@ pub fn draw_hud(ctx: &egui::Context, g: &mut Game, atlas: &Atlas, ui_state: &mut
             p.text(bar.center(), Align2::CENTER_CENTER, &hp_txt, f_pixel(17.0), Color32::WHITE);
 
             // profundidade e dia
+            let ptx = (g.player.cx() / crate::world::TILE).floor() as i32;
             let pty = (g.player.cy() / crate::world::TILE).floor() as i32;
-            let depth = depth_pt(g.world.depth_label(pty, &g.data));
+            let depth = depth_pt(g.world.depth_label(ptx, pty, &g.data));
             p.text(pos2(rect.left() + 16.0, rect.top() + 58.0), Align2::LEFT_CENTER, depth, f_pixel(18.0), GOLD_BRIGHT);
             let phase = if is_night { "Noite" } else { "Dia" };
             let day_txt = format!("{} {}  ·  {}", if is_night { "Lua" } else { "Sol" }, g.world.day, phase);
             p.text(pos2(rect.right() - 14.0, rect.top() + 58.0), Align2::RIGHT_CENTER, day_txt, f_pixel(15.0), MUTED);
             // terceira linha: estatísticas
-            let stats = format!("Cristais {}  ·  Abates {}  ·  Baús {}", g.stats.life_crystals, g.stats.enemies_killed, g.stats.chests_looted);
+            let stats = if g.stats.bosses_killed > 0 {
+                format!("Cristais {}  ·  Abates {}  ·  Baús {}  ·  Chefes {}", g.stats.life_crystals, g.stats.enemies_killed, g.stats.chests_looted, g.stats.bosses_killed)
+            } else {
+                format!("Cristais {}  ·  Abates {}  ·  Baús {}", g.stats.life_crystals, g.stats.enemies_killed, g.stats.chests_looted)
+            };
             p.text(pos2(rect.left() + 16.0, rect.top() + 78.0), Align2::LEFT_CENTER, stats, f_medium(11.5), FAINT);
         });
+
+    // barra de vida do chefe (topo central, abaixo dos avisos)
+    if let Some(b) = &g.boss {
+        egui::Area::new(egui::Id::new("hud_boss"))
+            .anchor(Align2::CENTER_TOP, [0.0, 96.0])
+            .order(Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(468.0, 50.0), Sense::hover());
+                let p = ui.painter();
+                let border = if b.rage { Color32::from_rgb(0xd9, 0x3f, 0x4c) } else { GOLD };
+                p.rect_filled(rect, CornerRadius::same(10), Color32::from_rgba_unmultiplied(0x10, 0x0d, 0x18, 232));
+                p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.2, fill_alpha(border, 0.65)), egui::StrokeKind::Inside);
+                let title = if b.rage {
+                    format!("{}  —  FÚRIA!", crate::game::BOSS_NAME)
+                } else {
+                    crate::game::BOSS_NAME.to_string()
+                };
+                p.text(
+                    pos2(rect.center().x, rect.top() + 14.0),
+                    Align2::CENTER_CENTER,
+                    title,
+                    f_pixel(17.0),
+                    if b.rage { Color32::from_rgb(0xff, 0x8a, 0x6a) } else { GOLD_BRIGHT },
+                );
+                let bar = Rect::from_min_size(rect.min + vec2(16.0, 28.0), vec2(rect.width() - 32.0, 13.0));
+                p.rect_filled(bar, CornerRadius::same(5), Color32::from_rgb(0x2a, 0x10, 0x16));
+                let frac = (b.hp as f32 / b.max_hp.max(1) as f32).clamp(0.0, 1.0);
+                if frac > 0.0 {
+                    let fill = Rect::from_min_size(bar.min + vec2(2.0, 2.0), vec2((bar.width() - 4.0) * frac, bar.height() - 4.0));
+                    let col = if b.rage { Color32::from_rgb(0xf2, 0x6a, 0x2e) } else { Color32::from_rgb(0xc9, 0x3a, 0x3a) };
+                    p.rect_filled(fill, CornerRadius::same(3), col);
+                    p.rect_filled(Rect::from_min_max(fill.min + vec2(1.0, 1.0), pos2(fill.right() - 1.0, fill.top() + 3.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(255, 255, 255, 52));
+                }
+                p.rect_stroke(bar, CornerRadius::same(5), panel_border(0.4), egui::StrokeKind::Inside);
+                let txt = format!("{} / {}", b.hp.max(0), b.max_hp);
+                p.text(bar.center() + vec2(1.0, 1.0), Align2::CENTER_CENTER, &txt, f_pixel(13.0), Color32::from_rgba_unmultiplied(0, 0, 0, 210));
+                p.text(bar.center(), Align2::CENTER_CENTER, &txt, f_pixel(13.0), Color32::WHITE);
+            });
+    }
 
     // avisos (topo central)
     if !g.toasts.is_empty() {
@@ -1331,12 +1378,13 @@ pub fn draw_pause(ctx: &egui::Context, g: &Game) -> PauseAction {
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("Jogo pausado").font(f_title(36.0)).color(GOLD_BRIGHT));
                         ui.add_space(2.0);
+                        let ptx = (g.player.cx() / crate::world::TILE).floor() as i32;
                         let pty = (g.player.cy() / crate::world::TILE).floor() as i32;
                         ui.label(
                             RichText::new(format!(
                                 "Dia {}  ·  {}  ·  Vida {}/{}  ·  Abates {}",
                                 g.world.day,
-                                depth_pt(g.world.depth_label(pty, &g.data)),
+                                depth_pt(g.world.depth_label(ptx, pty, &g.data)),
                                 g.player.hp.ceil().max(0.0) as i32,
                                 g.player.max_hp,
                                 g.stats.enemies_killed

@@ -25,6 +25,9 @@ pub struct PlayerSave {
     pub hp: f32,
     pub max_hp: i32,
     pub facing: i32,
+    /// Acessório equipado (opcional em saves antigos).
+    #[serde(default)]
+    pub accessory: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -270,6 +273,7 @@ pub fn save_game_slot(dir: &Path, slot: usize, g: &Game, name: Option<&str>) -> 
             hp: g.player.hp,
             max_hp: g.player.max_hp,
             facing: g.player.facing,
+            accessory: g.player.accessory.clone(),
         },
         inv: g.inv.clone(),
         selected: g.selected,
@@ -451,6 +455,12 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
             g.world.chests.insert((x, y), Chest { items: c.items });
         }
     }
+    // Saves anteriores ao chefe não têm o Altar das Raízes: constrói a estrutura
+    // no mundo carregado (determinística pela semente) para ninguém ficar sem ele.
+    if !g.world.find_altar_in_tiles() {
+        g.world.build_root_altar();
+        g.world.find_altar_in_tiles();
+    }
     g.world.light_dirty = true;
     g.world.recompute_light();
 
@@ -459,6 +469,12 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     g.player.y = p.y.clamp(0.0, g.world.h as f32 * TILE - crate::game::PH);
     g.player.hp = p.hp.clamp(1.0, p.max_hp.max(1) as f32);
     g.player.max_hp = p.max_hp.max(1);
+    g.player.accessory = p
+        .accessory
+        .filter(|id| g.data.item(id).is_some() && id != "");
+    // o chefe nunca é salvo no meio da luta: começa sempre adormecido
+    g.boss = None;
+    g.boss_projs.clear();
     g.player.facing = if p.facing >= 0 { 1 } else { -1 };
     g.player.vx = 0.0;
     g.player.vy = 0.0;
@@ -523,6 +539,7 @@ pub fn player_from_save(p: PlayerSave) -> Player {
         on_ground: false,
         coyote: 0.0,
         facing: p.facing,
+        accessory: p.accessory.clone(),
         hp: p.hp,
         max_hp: p.max_hp,
         invuln: 0.0,
@@ -712,6 +729,52 @@ mod tests {
     }
 
     #[test]
+    fn save_de_antes_do_chefe_ganha_altar_e_guarda_acessorio() {
+        use crate::world::{ALTAR, DEAD_WOOD, ROOT, STONE};
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(909);
+        // simula um save da 0.3.8: sem altar/estrutura e sem o campo accessory
+        let altar = g.world.altar_tile.unwrap();
+        for y in 0..g.world.h {
+            for x in 0..g.world.w {
+                let i = y * g.world.w + x;
+                let t = g.world.tiles[i];
+                if t == ALTAR || t == ROOT || t == DEAD_WOOD {
+                    g.world.tiles[i] = if t == DEAD_WOOD { STONE } else { AIR };
+                }
+            }
+        }
+        g.world.altar_tile = None;
+        g.world.chests.retain(|&(x, y), c| !c.items.iter().any(|it| it.item == "ancient_seed") && (x, y) != (altar.0 as i32, altar.1 as i32));
+        g.player.accessory = Some("root_heart".into());
+        // save com campo accessory presente (como o save novo)
+        save_game(dir.path(), &g).unwrap();
+        let loaded = load_game(dir.path()).unwrap().expect("mundo carregado");
+        assert_eq!(loaded.player.accessory.as_deref(), Some("root_heart"));
+        let (ax, ay) = loaded.world.altar_tile.expect("estrutura do chefe recriada ao carregar");
+        assert_eq!(loaded.world.tile_i(ax as i32, ay as i32), ALTAR);
+        assert!(loaded.world.tiles.iter().any(|&t| t == ROOT));
+        assert!(loaded.world.tiles.iter().any(|&t| t == DEAD_WOOD));
+        assert!(loaded.world.chests.values().any(|c| c.items.iter().any(|it| it.item == "ancient_seed")));
+        // save antigo sem o campo `accessory` também carrega (None)
+        let path = save_file(dir.path());
+        let mut raw = String::new();
+        {
+            let bytes = std::fs::read(&path).unwrap();
+            let mut dec = GzDecoder::new(&bytes[..]);
+            dec.read_to_string(&mut raw).unwrap();
+        }
+        let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        v["player"].as_object_mut().unwrap().remove("accessory");
+        let json = serde_json::to_vec(&v).unwrap();
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&json).unwrap();
+        std::fs::write(&path, enc.finish().unwrap()).unwrap();
+        let loaded2 = load_game(dir.path()).unwrap().expect("mundo carregado sem accessory");
+        assert!(loaded2.player.accessory.is_none());
+    }
+
+    #[test]
     fn save_antigo_de_mundo_pequeno_e_encaixado_no_centro() {
         let dir = tempfile::tempdir().unwrap();
         let g = Game::new(555);
@@ -731,7 +794,7 @@ mod tests {
             tiles_rle: rle_encode(&old_tiles),
             time: 12.0,
             day: 2,
-            player: PlayerSave { x: old_px, y: 150.0 * TILE, hp: 80.0, max_hp: 100, facing: 1 },
+            player: PlayerSave { x: old_px, y: 150.0 * TILE, hp: 80.0, max_hp: 100, facing: 1, accessory: None },
             inv: g.inv.clone(),
             selected: 0,
             stats: g.stats.clone(),

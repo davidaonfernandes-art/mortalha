@@ -263,6 +263,22 @@ mod tests {
             assert!(mirror.needs.iter().any(|n| n.item == need), "falta {need} no espelho");
         }
         assert_eq!(d.item("magic_mirror").unwrap().kind, "mirror");
+        // chefe: itens, acessório e receita da arma especial
+        assert_eq!(d.item("corrupted_wood").unwrap().tile.as_deref(), Some("dead_wood"));
+        assert_eq!(d.item("ancient_seed").unwrap().kind, "material");
+        assert_eq!(d.item("root_core").unwrap().kind, "material");
+        assert_eq!(d.item("root_essence").unwrap().kind, "material");
+        let heart = d.item("root_heart").expect("acessório do chefe");
+        assert_eq!(heart.kind, "accessory");
+        assert_eq!(heart.stack_max(), 1);
+        let blade = d.item("root_blade").expect("arma especial do chefe");
+        assert_eq!(blade.kind, "sword");
+        assert!(blade.damage >= 10);
+        let blade_rec = d.recipes.iter().find(|r| r.out == "root_blade").expect("receita da Lâmina das Raízes");
+        assert_eq!(blade_rec.station.as_deref(), Some("workbench"));
+        for need in ["corrupted_wood", "root_essence", "root_core"] {
+            assert!(blade_rec.needs.iter().any(|n| n.item == need), "falta {need} na Lâmina das Raízes");
+        }
         // todo item "placeable" tem tile mapeável
         for it in &d.items {
             if it.is_placeable() {
