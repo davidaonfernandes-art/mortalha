@@ -8,6 +8,7 @@ mod game;
 mod inventory;
 mod render;
 mod save;
+mod skins;
 mod sprites;
 mod theme;
 mod ui;
@@ -173,6 +174,7 @@ fn run_gui(args: Args) -> Result<(), String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CapStage {
     Menu,
+    Skins,
     StartNew,
     Gameplay,
     InventoryPrep,
@@ -212,6 +214,8 @@ struct App {
     game: Option<Game>,
     cam: Option<Camera>,
     ui_state: UiState,
+    skins: skins::Skins,
+    skins_ui: ui::SkinsUi,
     seed_input: String,
     name_input: String,
     menu_error: Option<String>,
@@ -249,7 +253,8 @@ fn make_dialogue(g: &Game, npc_idx: usize) -> Option<Dialogue> {
 impl App {
     fn new(ctx: &eframe::egui::Context, capture_dir: Option<PathBuf>, capture_seed: u64) -> Self {
         theme::setup(ctx);
-        let atlas = Atlas::build(ctx);
+        let skins = skins::Skins::load(skins::skins_dir());
+        let atlas = Atlas::build_with(ctx, &skins.atlas_sprites());
         let save_dir = save::save_dir();
         let mut app = App {
             atlas,
@@ -257,6 +262,8 @@ impl App {
             game: None,
             cam: None,
             ui_state: UiState::default(),
+            skins,
+            skins_ui: ui::SkinsUi::default(),
             seed_input: String::new(),
             name_input: String::new(),
             menu_error: None,
@@ -435,7 +442,13 @@ impl App {
 
     fn on_cap_enter(&mut self, stage: CapStage, ctx: &eframe::egui::Context) {
         match stage {
+            CapStage::Skins => {
+                self.skins_ui.open = true;
+                self.skins_ui.error = None;
+                self.skins_ui.info = None;
+            }
             CapStage::StartNew => {
+                self.skins_ui.open = false;
                 let seed = self.capture.as_ref().map(|c| c.seed).unwrap_or(2024);
                 self.start_new_game(seed, "", ctx);
             }
@@ -743,7 +756,12 @@ impl App {
         match stage {
             CapStage::Menu => {
                 if dt > 0.9 {
-                    request = Some(("01-menu.png", CapStage::StartNew));
+                    request = Some(("01-menu.png", CapStage::Skins));
+                }
+            }
+            CapStage::Skins => {
+                if dt > 0.7 {
+                    request = Some(("11-skins.png", CapStage::StartNew));
                 }
             }
             CapStage::StartNew => {
@@ -917,6 +935,14 @@ impl App {
 
         // eventos de interface que não dependem de estar em jogo
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+
+        // tela de skins aberta (pausa o jogo e ignora o resto da entrada)
+        if self.skins_ui.open {
+            if pressed(Key::Escape) {
+                self.skins_ui.open = false;
+            }
+            return;
+        }
 
         let modal_dialogue = self.ui_state.dialogue.is_some();
         let modal_inventory = self.ui_state.inventory_open;
@@ -1125,7 +1151,7 @@ impl App {
             .show(ctx, |ui| {
                 let r = ui.max_rect();
                 let painter = ui.painter().clone();
-                render::draw_world(&painter, r, g, &cam, &self.atlas, self.time, cursor_world, cursor_world.is_some());
+                render::draw_world(&painter, r, g, &cam, &self.atlas, self.time, cursor_world, cursor_world.is_some(), self.skins.active_skin());
             });
 
         // dica de interação
@@ -1173,6 +1199,11 @@ impl App {
             match ui::draw_pause(ctx, g) {
                 ui::PauseAction::None => {}
                 ui::PauseAction::Resume => self.ui_state.pause_open = false,
+                ui::PauseAction::Skins => {
+                    self.skins_ui.open = true;
+                    self.skins_ui.error = None;
+                    self.skins_ui.info = None;
+                }
                 ui::PauseAction::Save => {
                     let res = self.save_current();
                     match res {
@@ -1197,7 +1228,74 @@ impl App {
                 }
             }
         }
+        // tela de skins por cima de tudo (aberta pela pausa)
+        if self.skins_ui.open {
+            let action = ui::draw_skins(ctx, &self.skins, &mut self.skins_ui, &self.atlas, self.time);
+            self.handle_skins_action(ctx, action);
+        }
         let _ = dt;
+    }
+
+    fn rebuild_atlas(&mut self, ctx: &eframe::egui::Context) {
+        self.atlas = Atlas::build_with(ctx, &self.skins.atlas_sprites());
+    }
+
+    fn handle_skins_action(&mut self, ctx: &eframe::egui::Context, action: ui::SkinsAction) {
+        use ui::SkinsAction;
+        match action {
+            SkinsAction::None => {}
+            SkinsAction::Close => {
+                self.skins_ui.open = false;
+            }
+            SkinsAction::Use(id) => match self.skins.set_active(&id) {
+                Ok(()) => {
+                    self.skins_ui.error = None;
+                    self.skins_ui.info = Some(format!("Skin ativa: {}", self.skins.active_name()));
+                }
+                Err(e) => {
+                    self.skins_ui.error = Some(e);
+                    self.skins_ui.info = None;
+                }
+            },
+            SkinsAction::Import { path, name } => match self.skins.import_from_input(&path, &name) {
+                Ok(msg) => {
+                    self.rebuild_atlas(ctx);
+                    self.skins_ui.error = None;
+                    self.skins_ui.info = Some(msg);
+                    self.skins_ui.path_input.clear();
+                    self.skins_ui.name_input.clear();
+                    self.skins_ui.confirm_remove = None;
+                }
+                Err(e) => {
+                    self.skins_ui.error = Some(e);
+                    self.skins_ui.info = None;
+                }
+            },
+            SkinsAction::Remove(id) => {
+                self.skins_ui.confirm_remove = None;
+                match self.skins.remove(&id) {
+                    Ok(msg) => {
+                        self.rebuild_atlas(ctx);
+                        self.skins_ui.error = None;
+                        self.skins_ui.info = Some(msg);
+                    }
+                    Err(e) => {
+                        self.skins_ui.error = Some(e);
+                        self.skins_ui.info = None;
+                    }
+                }
+            }
+            SkinsAction::OpenFolder => match self.skins.open_folder() {
+                Ok(()) => {
+                    self.skins_ui.error = None;
+                    self.skins_ui.info = Some(format!("Pasta aberta: {}", self.skins.dir.display()));
+                }
+                Err(e) => {
+                    self.skins_ui.error = Some(e);
+                    self.skins_ui.info = None;
+                }
+            },
+        }
     }
 }
 
@@ -1268,6 +1366,9 @@ impl eframe::App for App {
 
         match self.screen {
             Screen::Menu => {
+                if self.skins_ui.open && ctx.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
+                    self.skins_ui.open = false;
+                }
                 let mut name = self.name_input.clone();
                 let mut seed = self.seed_input.clone();
                 let action = ui::draw_menu(
@@ -1314,9 +1415,17 @@ impl eframe::App for App {
                         let name = self.name_input.trim().to_string();
                         self.start_new_game(seed, &name, ctx);
                     }
+                    ui::MenuAction::Skins => {
+                        self.skins_ui.open = true;
+                        self.skins_ui.error = None;
+                    }
                     ui::MenuAction::Quit => {
                         ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                     }
+                }
+                if self.skins_ui.open {
+                    let action = ui::draw_skins(ctx, &self.skins, &mut self.skins_ui, &self.atlas, self.time);
+                    self.handle_skins_action(ctx, action);
                 }
             }
             Screen::Playing => {

@@ -100,6 +100,7 @@ pub enum MenuAction {
     CancelDelete,
     Delete(usize),
     NewWorld,
+    Skins,
     Quit,
 }
 
@@ -109,6 +110,28 @@ pub enum PauseAction {
     Resume,
     Save,
     SaveQuit,
+    Skins,
+}
+
+/// Estado da tela de Skins (botão no menu e na pausa).
+#[derive(Default)]
+pub struct SkinsUi {
+    pub open: bool,
+    pub path_input: String,
+    pub name_input: String,
+    pub error: Option<String>,
+    pub info: Option<String>,
+    pub confirm_remove: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SkinsAction {
+    None,
+    Use(String),
+    Import { path: String, name: String },
+    Remove(String),
+    OpenFolder,
+    Close,
 }
 
 fn hf(i: u32) -> f32 {
@@ -434,6 +457,10 @@ pub fn draw_menu(
                 .clicked()
                 {
                     action = MenuAction::NewWorld;
+                }
+                ui.add_space(10.0);
+                if styled_button(ui, "Skins", false, vec2(360.0, 46.0), f_title_semi(18.0)).clicked() {
+                    action = MenuAction::Skins;
                 }
                 ui.add_space(10.0);
                 if styled_button(ui, "Sair", false, vec2(360.0, 46.0), f_title_semi(18.0)).clicked() {
@@ -1326,6 +1353,10 @@ pub fn draw_pause(ctx: &egui::Context, g: &Game) -> PauseAction {
                             action = PauseAction::Save;
                         }
                         ui.add_space(10.0);
+                        if styled_button(ui, "Skins", false, vec2(330.0, 46.0), f_title_semi(18.0)).clicked() {
+                            action = PauseAction::Skins;
+                        }
+                        ui.add_space(10.0);
                         if styled_button(ui, "Salvar e sair", false, vec2(330.0, 46.0), f_title_semi(18.0)).clicked() {
                             action = PauseAction::SaveQuit;
                         }
@@ -1374,6 +1405,228 @@ pub fn draw_death(ctx: &egui::Context, g: &Game, t: f32) {
                 ui.label(RichText::new("Seus itens continuam com você. Cuidado com a lava e com o Inferno.").font(f_text(13.5)).color(MUTED));
             });
         });
+}
+
+// Skins ---------------------------------------------------------------------------
+
+fn draw_skin_preview(ui: &mut Ui, atlas: &Atlas, skin: &crate::skins::Skin, w: f32, h: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(10, 8, 16, 255));
+    p.rect_stroke(rect, CornerRadius::same(8), panel_border(0.25), egui::StrokeKind::Inside);
+    let key = skin.atlas_key();
+    let uv = atlas.get(&key);
+    let (sw, sh) = atlas.size_of(&key);
+    if sw > 0.0 && sh > 0.0 {
+        let k = ((h - 14.0) / sh).min((w - 14.0) / sw);
+        let dw = sw * k;
+        let dh = sh * k;
+        let dst = Rect::from_min_size(pos2(rect.center().x - dw * 0.5, rect.bottom() - 7.0 - dh), vec2(dw, dh));
+        render::draw_uv(p, atlas, uv, dst, Color32::WHITE, false);
+    }
+}
+
+pub fn draw_skins(
+    ctx: &egui::Context,
+    skins: &crate::skins::Skins,
+    st: &mut SkinsUi,
+    atlas: &Atlas,
+    t: f32,
+) -> SkinsAction {
+    let mut action = SkinsAction::None;
+    let screen = ctx.screen_rect();
+    dim_screen(ctx, 0.72, Color32::from_rgb(4, 3, 9));
+
+    // arrastar e soltar um .zip/.png na janela
+    let dropped: Option<String> = ctx.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .find_map(|f| f.path.as_ref().map(|p| p.display().to_string()))
+    });
+    let hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
+    if let Some(p) = dropped {
+        action = SkinsAction::Import { path: p, name: st.name_input.clone() };
+    }
+
+    let panel_w = (screen.width() - 130.0).clamp(720.0, 840.0);
+    let list_h = (screen.height() - 430.0).clamp(140.0, 330.0);
+    let _ = t;
+
+    egui::Area::new(egui::Id::new("skins_panel"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(0x12, 0x0f, 0x1b, 249))
+                .stroke(Stroke::new(1.2, fill_alpha(GOLD, 0.45)))
+                .corner_radius(CornerRadius::same(16))
+                .inner_margin(Margin::same(20))
+                .show(ui, |ui| {
+                    ui.set_width(panel_w);
+                    // cabeçalho
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Skins").font(f_title(28.0)).color(GOLD_BRIGHT));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("Em uso: {}", skins.active_name())).font(f_medium(13.0)).color(MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn = egui::Button::new(RichText::new("Fechar (Esc)").font(f_pixel(16.0)).color(MUTED))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(panel_border(0.2))
+                                .corner_radius(CornerRadius::same(6));
+                            if ui.add(btn).clicked() {
+                                action = SkinsAction::Close;
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("Escolha a aparência do personagem. Skins de imagem única ganham animação de balanço ao andar, pular, atacar e minerar.").font(f_medium(12.5)).color(FAINT));
+                    ui.add_space(10.0);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("skins_scroll")
+                        .max_height(list_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for sk in &skins.list {
+                                let in_use = sk.id == skins.active;
+                                let card = Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied(0x1b, 0x16, 0x29, 255))
+                                    .stroke(Stroke::new(1.0, if in_use { fill_alpha(GOLD_BRIGHT, 0.65) } else { fill_alpha(GOLD, 0.18) }))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(12, 9));
+                                card.show(ui, |ui| {
+                                    let row_w = panel_w - 24.0;
+                                    ui.set_width(row_w);
+                                    ui.horizontal(|ui| {
+                                        draw_skin_preview(ui, atlas, sk, 64.0, 80.0);
+                                        ui.add_space(10.0);
+                                        let text_w = (row_w - 64.0 - 10.0 - 210.0).max(180.0);
+                                        ui.allocate_ui_with_layout(vec2(text_w, 80.0), Layout::top_down(Align::LEFT), |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(&sk.name).font(f_title_semi(19.0)).color(if in_use { GOLD_BRIGHT } else { TEXT }));
+                                                ui.label(RichText::new(if sk.builtin { "EMBUTIDA" } else { "ADICIONADA" }).font(f_semi(10.5)).color(FAINT));
+                                            });
+                                            ui.add_space(2.0);
+                                            ui.label(RichText::new(&sk.desc).font(f_medium(12.5)).color(MUTED));
+                                            ui.add_space(2.0);
+                                            let anim = if sk.sprite.is_none() {
+                                                "12 quadros próprios: parado, andar, pular, cair, espada e picareta."
+                                            } else {
+                                                "Imagem única com animação procedural (balanço, impulso e inclinação)."
+                                            };
+                                            ui.label(RichText::new(anim).font(f_text(12.0)).color(FAINT));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if in_use {
+                                                ui.label(RichText::new("Em uso").font(f_title_semi(15.0)).color(GOLD_BRIGHT));
+                                            } else if styled_button(ui, "Usar", true, vec2(84.0, 36.0), f_title_semi(15.0)).clicked() {
+                                                action = SkinsAction::Use(sk.id.clone());
+                                            }
+                                            if !sk.builtin {
+                                                if st.confirm_remove.as_deref() == Some(sk.id.as_str()) {
+                                                    if styled_button(ui, "Confirmar", false, vec2(94.0, 34.0), f_semi(13.0)).clicked() {
+                                                        action = SkinsAction::Remove(sk.id.clone());
+                                                        st.confirm_remove = None;
+                                                    }
+                                                } else {
+                                                    let btn = egui::Button::new(RichText::new("Remover").font(f_semi(13.0)).color(MUTED))
+                                                        .fill(Color32::TRANSPARENT)
+                                                        .stroke(panel_border(0.2))
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .min_size(vec2(82.0, 34.0));
+                                                    if ui.add(btn).clicked() {
+                                                        st.confirm_remove = Some(sk.id.clone());
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                                ui.add_space(8.0);
+                            }
+                        });
+
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("ADICIONAR SKIN").font(f_semi(13.0)).color(GOLD));
+                    ui.add_space(4.0);
+                    let mut import_now = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Arquivo").font(f_semi(12.5)).color(MUTED));
+                        let r1 = Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(0x0d, 0x0b, 0x15, 235))
+                            .stroke(Stroke::new(1.0, fill_alpha(GOLD, 0.25)))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut st.path_input)
+                                        .id(egui::Id::new("skins_path_input"))
+                                        .font(f_medium(13.5))
+                                        .text_color(TEXT)
+                                        .background_color(Color32::TRANSPARENT)
+                                        .frame(false)
+                                        .desired_width(300.0)
+                                        .hint_text(RichText::new("ex.: ~/Downloads/minha-skin.zip ou .png").font(f_text(12.5)).color(FAINT)),
+                                )
+                            })
+                            .inner;
+                        if r1.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            import_now = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Nome").font(f_semi(12.5)).color(MUTED));
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(0x0d, 0x0b, 0x15, 235))
+                            .stroke(Stroke::new(1.0, fill_alpha(GOLD, 0.25)))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut st.name_input)
+                                        .id(egui::Id::new("skins_name_input"))
+                                        .font(f_medium(13.5))
+                                        .text_color(TEXT)
+                                        .background_color(Color32::TRANSPARENT)
+                                        .frame(false)
+                                        .desired_width(150.0)
+                                        .hint_text(RichText::new("opcional").font(f_text(12.5)).color(FAINT)),
+                                );
+                            });
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if styled_button(ui, "Adicionar skin", true, vec2(160.0, 38.0), f_title_semi(15.5)).clicked() || import_now {
+                            action = SkinsAction::Import { path: st.path_input.clone(), name: st.name_input.clone() };
+                        }
+                        ui.add_space(6.0);
+                        if styled_button(ui, "Abrir pasta de skins", false, vec2(190.0, 38.0), f_semi(14.0)).clicked() {
+                            action = SkinsAction::OpenFolder;
+                        }
+                        ui.add_space(6.0);
+                        let hint = if hovering_file {
+                            RichText::new("Solte o arquivo aqui para adicionar!").font(f_semi(12.5)).color(GOLD_BRIGHT)
+                        } else {
+                            RichText::new("ou arraste e solte um .zip/.png na janela").font(f_text(12.0)).color(FAINT)
+                        };
+                        ui.label(hint);
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Aceita .zip de export de personagem (Idle/rotations/east.png), .png único transparente virado para a direita, ou uma pasta.").font(f_text(11.5)).color(FAINT));
+                    ui.label(RichText::new(format!("Pasta de skins: {}", skins.dir.display())).font(f_text(11.5)).color(FAINT));
+                    if let Some(err) = &st.error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).font(f_medium(13.0)).color(BAD));
+                    }
+                    if let Some(info) = &st.info {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(info).font(f_medium(13.0)).color(OK));
+                    }
+                });
+        });
+    action
 }
 
 #[cfg(test)]

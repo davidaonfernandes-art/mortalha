@@ -1557,7 +1557,14 @@ pub struct Atlas {
 
 impl Atlas {
     pub fn build(ctx: &Context) -> Atlas {
-        let list = sprite_list();
+        Self::build_with(ctx, &[])
+    }
+
+    /// Monta o atlas com os sprites do jogo mais sprites extras (ex.: skins
+    /// importadas, com chave `skin:<id>`).
+    pub fn build_with(ctx: &Context, extra: &[(String, Sprite)]) -> Atlas {
+        let mut list = sprite_list();
+        list.extend(extra.iter().cloned());
         let width = 256usize;
         let pad = 1usize;
         let mut pos: Vec<(usize, usize)> = Vec::with_capacity(list.len());

@@ -320,6 +320,7 @@ pub fn draw_world(
     t: f32,
     cursor_world: Option<(f32, f32)>,
     show_cursor: bool,
+    skin: &crate::skins::Skin,
 ) {
     let (day_len, night_len) = (g.data.config.day_length, g.data.config.night_length);
     let (daylight, _is_night) = g.world.daylight(day_len, night_len);
@@ -433,34 +434,40 @@ pub fn draw_world(
     // jogador
     let p = &g.player;
     if !p.dead {
-        // quadro conforme a ação: parado (piscando), andando (4), pulando,
-        // caindo, ataque de espada (2) ou mineração com picareta (2)
-        let frame_idx: usize = if p.swing_t > 0.0 {
-            let prog = 1.0 - (p.swing_t / crate::game::SWING_TIME).clamp(0.0, 1.0);
-            if prog < 0.45 { 8 } else { 9 }
-        } else if p.mining.is_some() {
-            if ((p.mine_anim_t * 8.0) as i32) % 2 == 0 { 10 } else { 11 }
-        } else if !p.on_ground {
-            if p.vy < 0.0 { 6 } else { 7 }
-        } else if p.vx.abs() > 18.0 {
-            2 + ((p.anim * 9.0) as i32).rem_euclid(4) as usize
-        } else if ((t * 1.4) as i32) % 2 == 0 {
-            0
-        } else {
-            1
-        };
-        let key = crate::sprites::PLAYER_KEYS[frame_idx];
-        let uv = atlas.get(key);
-        let (sw, sh) = atlas.size_of(key);
-        let feet = cam.to_screen(rect, p.cx(), p.feet());
-        let r = Rect::from_min_size(pos2(feet.x - sw * scale * 0.5, feet.y - sh * scale), egui::vec2(sw * scale, sh * scale));
         let mut tint = Color32::WHITE;
         if p.hurt_flash > 0.0 {
             tint = Color32::from_rgb(255, 130, 130);
         } else if p.invuln > 0.0 && p.invuln < 3.5 && ((t * 18.0) as i32) % 2 == 0 {
             tint = Color32::from_rgba_unmultiplied(255, 255, 255, 120);
         }
-        draw_uv(painter, atlas, uv, r, tint, p.facing < 0);
+        if skin.sprite.is_some() {
+            // skin estática (ex.: Fanta Sombria): balanço, impulso e inclinação
+            // calculados a partir da ação do jogador
+            draw_static_skin(painter, atlas, cam, rect, p, &skin.atlas_key(), scale, t, tint);
+        } else {
+            // quadro conforme a ação: parado (piscando), andando (4), pulando,
+            // caindo, ataque de espada (2) ou mineração com picareta (2)
+            let frame_idx: usize = if p.swing_t > 0.0 {
+                let prog = 1.0 - (p.swing_t / crate::game::SWING_TIME).clamp(0.0, 1.0);
+                if prog < 0.45 { 8 } else { 9 }
+            } else if p.mining.is_some() {
+                if ((p.mine_anim_t * 8.0) as i32) % 2 == 0 { 10 } else { 11 }
+            } else if !p.on_ground {
+                if p.vy < 0.0 { 6 } else { 7 }
+            } else if p.vx.abs() > 18.0 {
+                2 + ((p.anim * 9.0) as i32).rem_euclid(4) as usize
+            } else if ((t * 1.4) as i32) % 2 == 0 {
+                0
+            } else {
+                1
+            };
+            let key = crate::sprites::PLAYER_KEYS[frame_idx];
+            let uv = atlas.get(key);
+            let (sw, sh) = atlas.size_of(key);
+            let feet = cam.to_screen(rect, p.cx(), p.feet());
+            let r = Rect::from_min_size(pos2(feet.x - sw * scale * 0.5, feet.y - sh * scale), egui::vec2(sw * scale, sh * scale));
+            draw_uv(painter, atlas, uv, r, tint, p.facing < 0);
+        }
 
         // item na mão
         if let Some(stack) = g.selected_stack() {
@@ -541,6 +548,80 @@ pub fn draw_world(
             painter.galley(pos2(top.x - w * 0.5, top.y - 17.5), galley, Color32::WHITE);
         }
     }
+}
+
+/// Desenha uma skin de imagem única (sem quadros próprios) com animação
+/// procedural: respiração parada, balanço ao andar, inclinação ao pular/cair,
+/// impulso ao atacar com espada e inclinação ao minerar com picareta.
+#[allow(clippy::too_many_arguments)]
+fn draw_static_skin(
+    painter: &Painter,
+    atlas: &Atlas,
+    cam: &Camera,
+    rect: Rect,
+    p: &crate::game::Player,
+    key: &str,
+    scale: f32,
+    t: f32,
+    tint: Color32,
+) {
+    let uv = atlas.get(key);
+    let (sw, sh) = atlas.size_of(key);
+    if sw <= 0.0 || sh <= 0.0 {
+        return;
+    }
+    let facing = p.facing as f32;
+    let mut angle = 0.0f32; // positivo inclina o topo para a frente (direção em que olha)
+    let mut dx = 0.0f32; // deslocamento horizontal em pixels de mundo
+    let mut dy = 0.0f32; // deslocamento vertical em pixels de mundo (+ = para baixo)
+    let mut stretch = 1.0f32;
+
+    if p.swing_t > 0.0 {
+        let prog = 1.0 - (p.swing_t / crate::game::SWING_TIME).clamp(0.0, 1.0);
+        let lunge = (prog * std::f32::consts::PI).sin();
+        angle = 0.22 * lunge;
+        dx = 3.0 * lunge;
+        dy = 0.8 * lunge;
+    } else if p.mining.is_some() {
+        let phase = ((p.mine_anim_t * 8.0) as i32).rem_euclid(2) as f32;
+        angle = 0.07 + 0.11 * phase;
+        dx = 0.8 + 1.2 * phase;
+        dy = 0.5 * phase;
+    } else if !p.on_ground {
+        if p.vy < 0.0 {
+            angle = -0.12;
+            dy = -0.5;
+        } else {
+            angle = 0.10;
+            stretch = 1.03;
+        }
+    } else if p.vx.abs() > 18.0 {
+        let ph = p.anim * 12.0;
+        angle = 0.055 + 0.05 * ph.sin();
+        dy = -0.9 * ph.sin().abs();
+    } else {
+        // respiração bem leve quando parado
+        let b = (t * 2.2).sin();
+        dy = 0.3 * b.max(0.0);
+        stretch = 1.0 + 0.012 * b;
+    }
+
+    let target_h = 27.0 * scale;
+    let target_w = target_h * (sw / sh);
+    let feet = cam.to_screen(rect, p.cx(), p.feet());
+    let center = pos2(feet.x + facing * dx * scale, feet.y - target_h * 0.5 * stretch + dy * scale);
+    let uv_rect = if p.facing < 0 { uv.flip_x().rect() } else { uv.rect() };
+    // o sprite original olha para a direita; para a esquerda espelhamos a
+    // textura e invertemos o sentido da rotação
+    quad_rot(
+        painter,
+        atlas.tex_id(),
+        uv_rect,
+        center,
+        egui::vec2(target_w, target_h * stretch),
+        facing * angle,
+        tint,
+    );
 }
 
 /// Malha de escuridão com luz interpolada por vértice + brilho ao redor do jogador.
