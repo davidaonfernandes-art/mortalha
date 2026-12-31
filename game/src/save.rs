@@ -3,7 +3,10 @@
 
 use crate::game::{Game, Npc, Player, Stats};
 use crate::inventory::{Inventory, Stack};
-use crate::world::{rle_decode, rle_encode, tile_def, Chest, AIR, LEAVES, TILE, TRUNK, WATER};
+use crate::world::{
+    rle_decode, rle_encode, tile_def, Chest, AIR, LEAVES, LEGACY_WORLD_H, LEGACY_WORLD_W, TILE,
+    TRUNK, WATER,
+};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -407,25 +410,52 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     }
     let mut g = Game::new(data.seed);
     let expected = g.world.w * g.world.h;
-    let mut tiles = rle_decode(&data.tiles_rle, expected).ok_or_else(|| "mapa do save inválido".to_string())?;
+    // saves antigos tinham 1000x480: encaixa o mundo antigo no centro do novo
+    let mut legacy_x_tiles = 0i32;
+    let mut tiles = match rle_decode(&data.tiles_rle, expected) {
+        Some(t) => t,
+        None => {
+            let mut old = rle_decode(&data.tiles_rle, LEGACY_WORLD_W * LEGACY_WORLD_H)
+                .ok_or_else(|| "mapa do save inválido".to_string())?;
+            if LEGACY_WORLD_H != g.world.h || LEGACY_WORLD_W > g.world.w {
+                return Err("mapa do save inválido".to_string());
+            }
+            cleanup_loaded_tiles(&mut old, LEGACY_WORLD_W, LEGACY_WORLD_H);
+            let off = (g.world.w - LEGACY_WORLD_W) / 2;
+            legacy_x_tiles = off as i32;
+            let mut merged = g.world.tiles.clone();
+            for y in 0..LEGACY_WORLD_H {
+                let src = y * LEGACY_WORLD_W;
+                let dst = y * g.world.w + off;
+                merged[dst..dst + LEGACY_WORLD_W].copy_from_slice(&old[src..src + LEGACY_WORLD_W]);
+            }
+            // os baús gerados dentro da área antiga dão lugar aos baús do save
+            let lo = off as i32;
+            let hi = (off + LEGACY_WORLD_W) as i32;
+            g.world.chests.retain(|&(x, _), _| x < lo || x >= hi);
+            merged
+        }
+    };
     let w = g.world.w;
     let h = g.world.h;
-    cleanup_loaded_tiles(&mut tiles, w, h);
+    if legacy_x_tiles == 0 {
+        cleanup_loaded_tiles(&mut tiles, w, h);
+        g.world.chests.clear();
+    }
     g.world.tiles = tiles;
     g.world.time = data.time;
     g.world.day = data.day.max(1);
-    g.world.chests.clear();
     for c in data.chests {
-        let (x, y) = (c.x, c.y);
+        let (x, y) = (c.x + legacy_x_tiles, c.y);
         if x >= 0 && y >= 0 && (x as usize) < g.world.w && (y as usize) < g.world.h {
-            g.world.chests.insert((c.x, c.y), Chest { items: c.items });
+            g.world.chests.insert((x, y), Chest { items: c.items });
         }
     }
     g.world.light_dirty = true;
     g.world.recompute_light();
 
     let p = data.player;
-    g.player.x = p.x.clamp(0.0, g.world.w as f32 * TILE - crate::game::PW);
+    g.player.x = (p.x + legacy_x_tiles as f32 * TILE).clamp(0.0, g.world.w as f32 * TILE - crate::game::PW);
     g.player.y = p.y.clamp(0.0, g.world.h as f32 * TILE - crate::game::PH);
     g.player.hp = p.hp.clamp(1.0, p.max_hp.max(1) as f32);
     g.player.max_hp = p.max_hp.max(1);
@@ -457,7 +487,7 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
             .filter(|n| g.data.npc(&n.id).is_some())
             .map(|n| Npc {
                 id: n.id,
-                x: n.x,
+                x: n.x + legacy_x_tiles as f32 * TILE,
                 y: n.y,
                 vx: 0.0,
                 vy: 0.0,
@@ -466,8 +496,8 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
                 on_ground: false,
                 facing: 1,
                 anim: 0.0,
-                home_x: n.home_x,
-                target_x: n.x,
+                home_x: n.home_x + legacy_x_tiles as f32 * TILE,
+                target_x: n.x + legacy_x_tiles as f32 * TILE,
                 idle_t: 1.0,
                 jumping: false,
             })
@@ -679,5 +709,56 @@ mod tests {
         assert_eq!(g2.world.day, g.world.day);
         assert!((g2.world.time - g.world.time).abs() < 5.0);
         let _ = crate::world::World::generate(1);
+    }
+
+    #[test]
+    fn save_antigo_de_mundo_pequeno_e_encaixado_no_centro() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = Game::new(555);
+        let off = (g.world.w - LEGACY_WORLD_W) / 2;
+        // recorta o miolo de 1000x480 como se fosse um mundo da versão antiga
+        let mut old_tiles = Vec::with_capacity(LEGACY_WORLD_W * LEGACY_WORLD_H);
+        for y in 0..LEGACY_WORLD_H {
+            let start = y * g.world.w + off;
+            old_tiles.extend_from_slice(&g.world.tiles[start..start + LEGACY_WORLD_W]);
+        }
+        let old_px = 512.0 * TILE;
+        let old_npc_x = 480.0 * TILE;
+        let data = SaveData {
+            version: SAVE_VERSION,
+            name: None,
+            seed: 555,
+            tiles_rle: rle_encode(&old_tiles),
+            time: 12.0,
+            day: 2,
+            player: PlayerSave { x: old_px, y: 150.0 * TILE, hp: 80.0, max_hp: 100, facing: 1 },
+            inv: g.inv.clone(),
+            selected: 0,
+            stats: g.stats.clone(),
+            npcs: vec![NpcSave { id: "guide".into(), x: old_npc_x, y: 120.0 * TILE, home_x: old_npc_x }],
+            chests: vec![ChestSave { x: 100, y: 300, items: vec![Stack::new("glass", 2)] }],
+        };
+        let json = serde_json::to_vec(&data).unwrap();
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&json).unwrap();
+        std::fs::write(save_file(dir.path()), enc.finish().unwrap()).unwrap();
+
+        let g2 = load_game(dir.path()).unwrap().expect("save antigo carregado");
+        assert_eq!(g2.world.w, crate::world::WORLD_W);
+        assert_eq!(g2.world.h, crate::world::WORLD_H);
+        // o miolo antigo foi preservado no centro
+        for y in 0..LEGACY_WORLD_H {
+            let start = y * g2.world.w + off;
+            assert_eq!(&g2.world.tiles[start..start + LEGACY_WORLD_W], &old_tiles[y * LEGACY_WORLD_W..(y + 1) * LEGACY_WORLD_W], "linha {y}");
+        }
+        // jogador, NPC e baú foram deslocados junto
+        assert!((g2.player.x - (old_px + off as f32 * TILE)).abs() < 0.01);
+        assert!((g2.npcs[0].x - (old_npc_x + off as f32 * TILE)).abs() < 0.01);
+        assert!((g2.npcs[0].home_x - (old_npc_x + off as f32 * TILE)).abs() < 0.01);
+        let chest = g2.world.chests.get(&(100 + off as i32, 300)).expect("baú deslocado");
+        assert_eq!(chest.items[0].item, "glass");
+        assert_eq!(chest.items[0].count, 2);
+        // e o mundo continua maior que a área antiga nos dois lados
+        assert!(off > 1000 && off + LEGACY_WORLD_W < g2.world.w - 1000);
     }
 }

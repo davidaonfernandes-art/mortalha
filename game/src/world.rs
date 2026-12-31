@@ -7,6 +7,14 @@ use std::collections::HashMap;
 /// Lado de um bloco em pixels de mundo. Com TILE = 10 o personagem (12 x 26 px)
 /// ocupa ~1,2 x 2,6 blocos, proporção parecida com a do Terraria.
 pub const TILE: f32 = 10.0;
+/// Tamanho do mundo em tiles. O mundo é bem maior que o original (1000x480),
+/// mas mantém a mesma altura para que saves antigos possam ser encaixados no
+/// centro sem quebrar o Inferno nem a superfície.
+pub const WORLD_W: usize = 6000;
+pub const WORLD_H: usize = 480;
+/// Tamanho dos mundos das versões antigas (usado para migrar saves).
+pub const LEGACY_WORLD_W: usize = 1000;
+pub const LEGACY_WORLD_H: usize = 480;
 pub const HELL_Y: usize = 405;
 
 // Ids de tiles ----------------------------------------------------------------
@@ -39,7 +47,9 @@ pub const MUSHROOM: u8 = 25;
 pub const HERB: u8 = 26;
 /// Tronco de árvore: NÃO é sólido (dá para passar na frente, como no Terraria).
 pub const TRUNK: u8 = 27;
-pub const NB_TILES: u8 = 28;
+/// Vidro: bloco decorativo/translúcido feito de areia na fornalha.
+pub const GLASS: u8 = 28;
+pub const NB_TILES: u8 = 29;
 
 pub struct TileDef {
     pub name: &'static str,
@@ -73,7 +83,7 @@ const fn t(name: &'static str, solid: bool, hardness: f32, drop: &'static str) -
     }
 }
 
-static DEFS: [TileDef; 28] = [
+static DEFS: [TileDef; 29] = [
     /* 0 AIR */ t("air", false, 0.0, ""),
     /* 1 DIRT */ t("dirt", true, 0.25, "dirt"),
     /* 2 GRASS */ t("grass", true, 0.30, "dirt"),
@@ -206,6 +216,7 @@ static DEFS: [TileDef; 28] = [
         mineable: true,
         platform: false,
     },
+    /* 28 GLASS */ t("glass", true, 0.30, "glass"),
 ];
 
 pub fn tile_def(id: u8) -> &'static TileDef {
@@ -321,8 +332,8 @@ pub struct World {
 
 impl World {
     pub fn generate(seed: u64) -> Self {
-        let w = 1000usize;
-        let h = 480usize;
+        let w = WORLD_W;
+        let h = WORLD_H;
         let mut rng = Rng::new(seed);
         let tiles = vec![AIR; w * h];
         let mut world = World {
@@ -482,9 +493,10 @@ impl World {
     /// terreno — nunca sobra água flutuando no ar.
     fn place_surface_lakes(&mut self, rng: &mut Rng) {
         let w = self.w;
+        let k = (self.w / 1000).max(1);
         let mut placed = 0;
         let mut tries = 0;
-        while placed < 6 && tries < 600 {
+        while placed < 6 * k && tries < 600 * k {
             tries += 1;
             let cx = rng.range(30, (w - 30) as i32) as usize;
             let depth = rng.range(1, 4) as usize; // 1..3 blocos de profundidade no centro
@@ -560,7 +572,8 @@ impl World {
             }
         }
         // túneis artificiais: "vermes" que cavam caminhos sinuosos
-        for _ in 0..120 {
+        let k = (w / 1000).max(1);
+        for _ in 0..120 * k {
             let mut x = rng.range(10, (w - 10) as i32) as f32;
             let sy = self.surface_at[x as usize] as f32;
             let mut y = sy + rng.range(12, 60) as f32;
@@ -628,7 +641,8 @@ impl World {
             }
         }
         // ruínas de tijolos de obsidiana (torres ocas com baú e cristal)
-        for _ in 0..8 {
+        let k = (w / 1000).max(1);
+        for _ in 0..8 * k {
             let cx = rng.range(40, (w - 40) as i32) as usize;
             let base = floor_at[cx];
             if base > h - 4 {
@@ -689,9 +703,10 @@ impl World {
 
     fn place_ores(&mut self, rng: &mut Rng) {
         let w = self.w;
+        let k = (w / 1000).max(1);
         let rock = [STONE, DIRT, SANDSTONE, SNOW, SAND];
         // cobre
-        for _ in 0..560 {
+        for _ in 0..560 * k {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
             let lo = (sy + 4).min(HELL_Y - 6) as i32;
@@ -703,7 +718,7 @@ impl World {
             self.blob(x as i32, y as i32, rng.range(3, 8), COPPER, &rock, rng);
         }
         // ferro
-        for _ in 0..450 {
+        for _ in 0..450 * k {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
             let lo = (sy + 22).min(HELL_Y - 6) as i32;
@@ -715,7 +730,7 @@ impl World {
             self.blob(x as i32, y as i32, rng.range(3, 7), IRON, &rock, rng);
         }
         // ouro
-        for _ in 0..280 {
+        for _ in 0..280 * k {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
             let lo = (sy + 62).min(HELL_Y - 6) as i32;
@@ -728,7 +743,7 @@ impl World {
         }
         // pedra do inferno
         let ash = [ASH];
-        for _ in 0..170 {
+        for _ in 0..170 * k {
             let x = rng.range(4, (w - 4) as i32) as usize;
             let y = rng.range((HELL_Y + 8) as i32, (self.h - 3) as i32);
             self.blob(x as i32, y, rng.range(3, 7), HELLSTONE, &ash, rng);
@@ -753,9 +768,10 @@ impl World {
 
     fn place_liquids(&mut self, rng: &mut Rng) {
         let w = self.w;
+        let k = (w / 1000).max(1);
         let mut placed = 0;
         let mut tries = 0;
-        while placed < 45 && tries < 10000 {
+        while placed < 45 * k && tries < 10000 * k {
             tries += 1;
             let x = rng.range(8, (w - 8) as i32) as usize;
             let sy = self.surface_at[x];
@@ -824,9 +840,10 @@ impl World {
             }
         }
         // cogumelos em cavernas
+        let k = (w / 1000).max(1);
         let mut count = 0;
         let mut tries = 0;
-        while count < 320 && tries < 14000 {
+        while count < 320 * k && tries < 14000 * k {
             tries += 1;
             let x = rng.range(4, (w - 4) as i32) as usize;
             let sy = self.surface_at[x];
@@ -850,9 +867,10 @@ impl World {
     fn place_crystals_and_chests(&mut self, rng: &mut Rng) {
         let (w, h) = (self.w, self.h);
         // cristais de vida em cavernas
+        let k = (w / 1000).max(1);
         let mut placed = 0;
         let mut tries = 0;
-        while placed < 44 && tries < 20000 {
+        while placed < 44 * k && tries < 20000 * k {
             tries += 1;
             let x = rng.range(6, (w - 6) as i32) as usize;
             let sy = self.surface_at[x];
@@ -873,7 +891,7 @@ impl World {
         // baús espalhados pelo subsolo
         let mut placed = 0;
         tries = 0;
-        while placed < 56 && tries < 22000 {
+        while placed < 56 * k && tries < 22000 * k {
             tries += 1;
             let x = rng.range(6, (w - 6) as i32) as usize;
             let sy = self.surface_at[x];

@@ -34,6 +34,7 @@ data.items = {
   { id = "iron_ore", name = "Minério de Ferro", kind = "block", tile = "iron_ore", desc = "Funde na fornalha." },
   { id = "gold_ore", name = "Minério de Ouro", kind = "block", tile = "gold_ore", desc = "Funde na fornalha." },
   { id = "hellstone_ore", name = "Pedra do Inferno", kind = "block", tile = "hellstone", desc = "Brilha no escuro. Precisa de picareta de ferro ou melhor." },
+  { id = "glass", name = "Vidro", kind = "block", tile = "glass", desc = "Feito de areia na fornalha. Serve para janelas e para o Espelho Mágico." },
 
   -- estações e tochas -----------------------------------------------------
   { id = "torch", name = "Tocha", kind = "torch", tile = "torch", light = 14, desc = "Ilumina o escuro. Coloque com o botão direito." },
@@ -59,6 +60,8 @@ data.items = {
     desc = "Use para aumentar sua vida máxima em 20." },
   { id = "healing_potion", name = "Poção de Cura", kind = "heal", heal = 50, max_stack = 30,
     desc = "Recupera 50 de vida." },
+  { id = "magic_mirror", name = "Espelho Mágico", kind = "mirror", max_stack = 1,
+    desc = "Use com o botão esquerdo para voltar na hora ao ponto de spawn." },
 
   -- ferramentas -----------------------------------------------------------
   { id = "copper_pickaxe", name = "Picareta de Cobre", kind = "pickaxe", power = 1.0, damage = 3, max_stack = 1,
@@ -90,6 +93,8 @@ data.recipes = {
   { out = "copper_bar", count = 1, needs = { { item = "copper_ore", count = 3 } }, station = "furnace" },
   { out = "iron_bar", count = 1, needs = { { item = "iron_ore", count = 3 } }, station = "furnace" },
   { out = "gold_bar", count = 1, needs = { { item = "gold_ore", count = 4 } }, station = "furnace" },
+  { out = "glass", count = 2, needs = { { item = "sand", count = 2 } }, station = "furnace" },
+  { out = "magic_mirror", count = 1, needs = { { item = "glass", count = 4 }, { item = "iron_ore", count = 3 }, { item = "gold_ore", count = 2 } }, station = "workbench" },
   { out = "hellstone_bar", count = 1, needs = { { item = "hellstone_ore", count = 4 } }, station = "furnace" },
   { out = "obsidian_bricks", count = 2, needs = { { item = "ash", count = 4 }, { item = "stone_bricks", count = 2 } }, station = "furnace" },
   { out = "wood_sword", count = 1, needs = { { item = "planks", count = 6 } }, station = "workbench" },
@@ -119,6 +124,7 @@ data.npcs = {
       "Dizem que no fundo do mundo existe uma passagem para o Inferno, cheia de pedra do inferno e demônios.",
       "À noite aparecem zumbis na superfície. Construa um abrigo com tochas!",
       "Pressione I para abrir o inventário e a lista de criação.",
+      "Areia vira vidro na fornalha. Junte vidro, minério de ferro e minério de ouro na bancada para forjar um Espelho Mágico, que leva você de volta ao spawn.",
     },
   },
   {

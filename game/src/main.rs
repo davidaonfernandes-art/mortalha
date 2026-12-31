@@ -454,10 +454,11 @@ impl App {
             }
             CapStage::InventoryPrep => {
                 if let Some(g) = self.game.as_mut() {
-                    let grants: [(&str, u32); 20] = [
+                    let grants: [(&str, u32); 23] = [
                         ("wood", 24),
                         ("planks", 30),
-                        ("copper_ore", 24),
+                        ("sand", 12),
+                        ("glass", 8),
                         ("iron_ore", 16),
                         ("gold_ore", 8),
                         ("hellstone_ore", 6),
@@ -475,6 +476,8 @@ impl App {
                         ("gold_sword", 1),
                         ("molten_pickaxe", 1),
                         ("molten_sword", 1),
+                        ("magic_mirror", 1),
+                        ("copper_ore", 24),
                     ];
                     for (item, n) in grants {
                         if g.data.item(item).is_some() {

@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.7** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.8** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,13 +12,13 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.3.7
+## O jogo — Mortalha 0.3.8
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
 Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel art, com mundo gerado por semente. Você já pode:
 
-- **Explorar** um mundo de 1000 x 480 blocos com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios).
+- **Explorar um mundo gigante**: 6000 x 480 blocos (6x mais largo que antes), com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios). Mundos salvos das versões anteriores (1000 x 480) são encaixados automaticamente no centro do mapa maior, com jogador, baús e NPCs deslocados junto.
 - **Blocos pequenos, no estilo Terraria**: o personagem tem cerca de 1,2 x 2,6 blocos de altura, então a tela mostra uns 51 x 32 blocos e as construções, cavernas e árvores ficam na proporção do Terraria.
 - **Personagem de perfil (estilo Terraria)**: o herói é um esqueleto encapuzado visto **de lado**, virado para a direita (e espelhado para a esquerda), com capuz roxo, rosto de osso, olho vermelho e capa que balança. São **12 quadros animados**: parado (com piscada), andando em 4 quadros (pernas e braços alternando, com balanço do corpo), pulando, caindo, atacando com espada (2 quadros) e minerando com picareta (2 quadros) — o braço acompanha a ferramenta.
 - **Botão de Skins**: no menu principal e na pausa, o botão **Skins** abre a tela de escolha de aparência do personagem. O jogo vem com o **Esqueleto Encapuzado** e aceita skins novas: digite o caminho de um `.zip` de export de personagem (com `Idle/rotations/east.png`), de um `.png` único com fundo transparente virado para a direita (ou de uma pasta), ou arraste e solte o arquivo na janela; também tem o botão **Abrir pasta de skins**. Skins de imagem única ganham animação procedural (balanço ao andar, inclinação ao pular/cair, impulso ao atacar e ao minerar) e, se quiser, uma corrida própria com `.gif` (ex.: `Idle_v3_full_sprinting_east.gif`; arquivos com `west` no nome são espelhados).
@@ -29,7 +29,8 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 - **Seletor de mundos**: o menu lista todos os mundos salvos (nome, dia, vida, abates) com botões **Jogar** e **Apagar**, além de **Novo mundo** com nome e semente opcionais. O save principal continua em `world.json.gz` e os demais em `world-2.json.gz`, `world-3.json.gz`...
 - **Mineração e construção** bloco a bloco, com tochas que iluminam na hora (a luz é recalculada assim que um bloco ou tocha muda) e um sistema de luz por tiles (céu, tochas e lava).
 - **Água e árvores consertadas**: a geração de lagos em cavernas não deixa mais água flutuando; ao carregar mundos antigos, água sem apoio é removida em qualquer profundidade, lacunas no tronco das árvores são fechadas e restos de árvore flutuando são limpos. Cortar a base de uma árvore com tronco "quebrado" derruba tudo.
-- **Inventário e criação**: 45 itens, 22 receitas e estações (bancada de trabalho, fornalha e bigorna) — picaretas, espadas, poções, tochas, baús, blocos e mais.
+- **Vidro e Espelho Mágico**: na fornalha, **2 Areia → 2 Vidro**; o vidro é um bloco decorativo colocável e também serve para forjar o **Espelho Mágico** na bancada: **4 Vidro + 3 Minério de Ferro + 2 Minério de Ouro**. Selecione o espelho e clique com o botão esquerdo para teleportar na hora ao ponto de spawn (o espelho não é consumido).
+- **Inventário e criação**: 41 itens, 24 receitas e estações (bancada de trabalho, fornalha e bigorna) — picaretas, espadas, poções, tochas, baús, vidro, espelho, blocos e mais.
 - **NPCs** com moradia e diálogo: o **Guia** aparece desde o início; o **Mercador** e o **Ferreiro** se mudam para a vila quando certas condições são atingidas.
 - **Corações de vida** que aumentam a vida máxima (até 400), baús espalhados pelo mundo, slimes, zumbis, morcegos e demônios.
 - **Ciclo de dia e noite**, morte com renascimento na vila e **salvamento** local (F5 ou automático ao sair; retome pelo menu principal).
@@ -64,7 +65,7 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 | Salvar rapidamente | `F5` |
 | Pausar / fechar janela | `Esc` |
 
-O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido) e as skins importadas ficam na pasta `skins/` ao lado do save. Saves da 0.1.x (mundo menor) não são compatíveis com a 0.2.0: na primeira vez que o jogo abre, o save antigo é guardado como `world-antigo.json.gz` e é só começar um mundo novo.
+O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido) e as skins importadas ficam na pasta `skins/` ao lado do save. Saves da 0.1.x (formato antigo, anterior à 0.2.0) são guardados como `world-antigo.json.gz`; os mundos 1000 x 480 das versões 0.2.x–0.3.7 são carregados normalmente e ampliados para o centro do novo mundo de 6000 x 480.
 
 ```bash
 mortalha                    # abre o jogo pela interface do launcher
@@ -236,7 +237,7 @@ Pré-requisito: um token do GitHub com permissão **Contents: Read and write** n
 tools/publish.sh check                         # confere repo, versão e token
 tools/build_windows.sh                         # (opcional) compila jogo + launcher para Windows
 tools/publish.sh launcher                      # publica launcher-v<versão> (Linux e, se houver, Windows)
-tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.7" --notes notas.md
+tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.8" --notes notas.md
 ```
 
 O comando `game` compila o launcher (Linux), empacota `<pasta-linux>` (que precisa conter `mortalha`), e com `--windows` empacota também `dist/windows-stage` (que precisa conter `mortalha.exe`, gerado por `tools/build_windows.sh`) em `mortalha-windows-x64.zip`. O `manifest.json` sai com os hashes das duas plataformas e a release `v<versão>` recebe os dois pacotes e os dois launchers. Para lançar uma atualização, basta aumentar a versão — quem já tem o launcher (em qualquer sistema) recebe o aviso e instala com um clique.

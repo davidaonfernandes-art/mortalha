@@ -576,6 +576,27 @@ pub fn tile_sprite(tile: u8, v: u32) -> Sprite {
             s.set(7, 6, op(0xfff1a8));
             s.set(6, 5, op(0xffe08a));
         }
+        GLASS => {
+            // painel de vidro translúcido: moldura clara e reflexos diagonais
+            let body = oa(0xb8e2f0, 145);
+            let edge = oa(0x5e8ea6, 215);
+            let hi = oa(0xf0fcff, 225);
+            s.fill(body);
+            s.hline(0, 0, 16, hi);
+            s.vline(0, 0, 16, oa(0xd8f4ff, 205));
+            s.hline(0, 15, 16, edge);
+            s.vline(15, 0, 16, edge);
+            let off = v as i32 * 4;
+            for y in 1..15i32 {
+                for x in 1..15i32 {
+                    if (x + y + off) % 9 == 0 {
+                        s.set(x, y, oa(0xffffff, 190));
+                    } else if (x + y + off) % 9 == 1 && (3..11).contains(&y) {
+                        s.set(x, y, oa(0xdcf6ff, 150));
+                    }
+                }
+            }
+        }
         _ => {}
     }
     s
@@ -1553,6 +1574,66 @@ fn gel_sprite() -> Sprite {
     s
 }
 
+
+fn mirror_sprite() -> Sprite {
+    let mut s = Sprite::new(16, 16);
+    let gold = op(0xe8c34a);
+    let gold_hi = op(0xffe58a);
+    let gold_d = op(0x8a6a1c);
+    let frame_d = op(0x4a2f14);
+    // cabo/aro embaixo
+    s.rect(7, 12, 2, 4, gold_d);
+    s.set(8, 12, gold);
+    s.set(7, 13, gold);
+    s.set(7, 15, frame_d);
+    s.set(8, 15, frame_d);
+    s.set(6, 12, gold_d);
+    s.set(9, 12, gold_d);
+    // aro ovalado + vidro espelhado
+    for y in 0..16i32 {
+        for x in 0..16i32 {
+            let dx = (x as f32 + 0.5 - 8.0) / 5.9;
+            let dy = (y as f32 + 0.5 - 6.8) / 6.3;
+            let d = dx * dx + dy * dy;
+            if d < 1.0 {
+                if d > 0.72 {
+                    let c = if d > 0.94 {
+                        frame_d
+                    } else if dx + dy < -0.45 {
+                        gold_hi
+                    } else if dx + dy > 0.45 {
+                        gold_d
+                    } else {
+                        gold
+                    };
+                    s.set(x, y, c);
+                } else {
+                    let g = if dx + dy < -0.55 {
+                        op(0xf4feff)
+                    } else if dx + dy < -0.15 {
+                        op(0xcdf0fa)
+                    } else if dx + dy > 0.45 {
+                        op(0x74b4d4)
+                    } else {
+                        op(0xa4dcef)
+                    };
+                    s.set(x, y, g);
+                }
+            }
+        }
+    }
+    // gema no topo e brilho mágico
+    s.set(8, 0, gold_hi);
+    s.rect(7, 1, 3, 1, gold);
+    s.set(8, 1, gold_hi);
+    s.set(5, 4, op(0xffffff));
+    s.set(6, 4, op(0xffffff));
+    s.set(5, 5, op(0xffffff));
+    s.set(10, 9, op(0xdaf8ff));
+    s.set(11, 8, op(0xdaf8ff));
+    s
+}
+
 fn potion_sprite() -> Sprite {
     let mut s = Sprite::new(16, 16);
     let glass = op(0xb8dcec);
@@ -1644,6 +1725,7 @@ pub fn tile_particle_color(tile: u8) -> [f32; 3] {
         OBSIDIAN_BRICKS => 0x463665,
         MUSHROOM => 0xc2383e,
         HERB => 0x4f9a47,
+        GLASS => 0xb8e2f0,
         _ => 0x888888,
     };
     [((hex >> 16) & 0xff) as f32 / 255.0, ((hex >> 8) & 0xff) as f32 / 255.0, (hex & 0xff) as f32 / 255.0]
@@ -1698,6 +1780,7 @@ pub fn sprite_list() -> Vec<(String, Sprite)> {
     list.push(("item:gold_coin".into(), coin_sprite(op(0xe8c34a), op(0xffe58a), op(0x8a6a1c))));
     list.push(("item:life_crystal".into(), tile_sprite(LIFE_CRYSTAL, 0)));
     list.push(("item:healing_potion".into(), potion_sprite()));
+    list.push(("item:magic_mirror".into(), mirror_sprite()));
     list
 }
 

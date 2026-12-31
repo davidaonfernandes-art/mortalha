@@ -501,6 +501,28 @@ impl Game {
         self.world.ensure_light();
     }
 
+    /// Volta o jogador ao ponto de spawn do mundo (usado pelo Espelho Mágico e
+    /// pelo renascimento).
+    pub fn teleport_to_spawn(&mut self) {
+        let (sx, sy) = (self.world.spawn_x, self.world.spawn_y);
+        let (ox, oy) = (self.player.cx(), self.player.cy());
+        let p = &mut self.player;
+        p.x = sx - PW * 0.5;
+        p.y = sy - PH - 2.0;
+        p.vx = 0.0;
+        p.vy = 0.0;
+        p.fall_peak = 0.0;
+        p.on_ground = false;
+        p.mining = None;
+        p.mine_progress = 0.0;
+        p.swing_t = 0.0;
+        p.invuln = p.invuln.max(1.0);
+        self.burst(ox, oy, 18, [0.62, 0.90, 1.0], 90.0);
+        self.burst(sx, sy - PH * 0.5, 22, [0.85, 0.97, 1.0], 100.0);
+        self.float_text(sx, sy - PH - 8.0, "Spawn!".into(), [0.70, 0.95, 1.0]);
+        self.toast("Espelho Mágico: de volta ao spawn!");
+    }
+
     fn respawn(&mut self) {
         let p = &mut self.player;
         p.dead = false;
@@ -734,6 +756,11 @@ impl Game {
                         self.inv.remove(&stack.item, 1);
                         self.float_text(self.player.cx(), self.player.y - 6.0, format!("+{heal}"), [0.45, 0.95, 0.5]);
                     }
+                }
+            }
+            "mirror" => {
+                if c.primary_pressed {
+                    self.teleport_to_spawn();
                 }
             }
             "life" => {
@@ -1910,6 +1937,32 @@ mod tests {
         g.update(1.0 / 60.0, &c);
         assert_eq!(g.player.max_hp, 400 - 10, "não passa do limite");
         assert_eq!(g.inv.count("life_crystal"), 2);
+    }
+
+    #[test]
+    fn espelho_magico_volta_ao_spawn_sem_gastar() {
+        let mut g = new_game(31);
+        for _ in 0..20 {
+            g.update(1.0 / 60.0, &Controls::default());
+        }
+        let (sx, sy) = (g.world.spawn_x, g.world.spawn_y);
+        g.inv.slots[0] = Some(Stack::new("magic_mirror", 1));
+        g.selected = 0;
+        // longe do spawn
+        g.player.x = sx + 420.0;
+        g.player.y = (sy - PH - 40.0).max(0.0);
+        g.player.vx = 30.0;
+        g.player.vy = 10.0;
+        let mut c = Controls::default();
+        c.primary_pressed = true;
+        c.primary = true;
+        c.mouse_world = Some((g.player.cx() + 40.0, g.player.cy()));
+        g.update(1.0 / 60.0, &c);
+        assert!((g.player.cx() - sx).abs() < 2.0, "deveria voltar ao spawn em x: {} vs {sx}", g.player.cx());
+        assert!((g.player.y - (sy - PH - 2.0)).abs() < 12.0, "y após teleporte: {}", g.player.y);
+        assert_eq!(g.inv.count("magic_mirror"), 1, "o espelho não é consumido");
+        assert!(g.toasts.iter().any(|t| t.text.contains("Espelho Mágico")));
+        assert!(g.player.invuln > 0.5);
     }
 
     #[test]

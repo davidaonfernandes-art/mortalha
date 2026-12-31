@@ -252,6 +252,17 @@ mod tests {
         assert!(d.s("game_title") == "MORTALHA");
         let every_recipe_out = d.recipes.iter().all(|r| d.item(&r.out).is_some());
         assert!(every_recipe_out);
+        // vidro sai da areia na fornalha; espelho usa vidro + ferro + ouro
+        let glass = d.recipes.iter().find(|r| r.out == "glass").expect("receita de vidro");
+        assert_eq!(glass.station.as_deref(), Some("furnace"));
+        assert_eq!(glass.needs.len(), 1);
+        assert_eq!(glass.needs[0].item, "sand");
+        let mirror = d.recipes.iter().find(|r| r.out == "magic_mirror").expect("receita de espelho");
+        assert_eq!(mirror.station.as_deref(), Some("workbench"));
+        for need in ["glass", "iron_ore", "gold_ore"] {
+            assert!(mirror.needs.iter().any(|n| n.item == need), "falta {need} no espelho");
+        }
+        assert_eq!(d.item("magic_mirror").unwrap().kind, "mirror");
         // todo item "placeable" tem tile mapeável
         for it in &d.items {
             if it.is_placeable() {
