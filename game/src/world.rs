@@ -328,6 +328,98 @@ pub fn noise2(x: f32, y: f32, seed: u64) -> f32 {
     top + (bot - top) * fy
 }
 
+/// Ruído fractal (fbm) de valor com rotação entre oitavas: quebra o
+/// alinhamento da grade e produz formas mais orgânicas.
+fn fbm2(mut x: f32, mut y: f32, seed: u64, octaves: u32) -> f32 {
+    let mut amp = 0.5f32;
+    let mut norm = 0.0f32;
+    let mut sum = 0.0f32;
+    let mut s = seed;
+    for _ in 0..octaves {
+        sum += amp * noise2(x, y, s);
+        norm += amp;
+        let nx = (x * 0.8 + y * 0.6) * 2.02 + 17.31;
+        let ny = (-x * 0.6 + y * 0.8) * 2.02 + 9.73;
+        x = nx;
+        y = ny;
+        amp *= 0.5;
+        s = hash_u64(s ^ 0xA5A5_5A5A_1234_5678);
+    }
+    sum / norm
+}
+
+fn smooth01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn wrap_angle(mut a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    while a > PI {
+        a -= TAU;
+    }
+    while a < -PI {
+        a += TAU;
+    }
+    a
+}
+
+/// Campo escalar amostrado numa grade grossa e interpolado suavemente.
+/// Avalia o ruído caro em poucos pontos e mantém a geração rápida.
+struct CaveField {
+    step: usize,
+    gw: usize,
+    gh: usize,
+    data: Vec<f32>,
+}
+
+impl CaveField {
+    fn new(w: usize, h: usize, step: usize) -> Self {
+        let gw = w / step + 3;
+        let gh = h / step + 3;
+        CaveField {
+            step,
+            gw,
+            gh,
+            data: vec![0.0; gw * gh],
+        }
+    }
+
+    fn sample(&self, x: f32, y: f32) -> f32 {
+        let fx = (x / self.step as f32).clamp(0.0, (self.gw - 2) as f32);
+        let fy = (y / self.step as f32).clamp(0.0, (self.gh - 2) as f32);
+        let ix = fx as usize;
+        let iy = fy as usize;
+        let tx = fx - ix as f32;
+        let ty = fy - iy as f32;
+        let sx = tx * tx * (3.0 - 2.0 * tx);
+        let sy = ty * ty * (3.0 - 2.0 * ty);
+        let i = iy * self.gw + ix;
+        let a = self.data[i];
+        let b = self.data[i + 1];
+        let c = self.data[i + self.gw];
+        let d = self.data[i + self.gw + 1];
+        let top = a + (b - a) * sx;
+        let bot = c + (d - c) * sx;
+        top + (bot - top) * sy
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Worm {
+    x: f32,
+    y: f32,
+    ang: f32,
+    base_ang: f32,
+    steps: usize,
+    radius: f32,
+    phase: f32,
+    depth: u8,
+    allow_surface: bool,
+    room_chance: f32,
+    taper: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Biome {
     Forest,
@@ -580,63 +672,1043 @@ impl World {
         }
     }
 
-    fn carve_caves(&mut self, rng: &mut Rng) {
+    // ── Geração de cavernas em três escalas ────────────────────────────────
+    // Macro: sistemas amplos, salões e túneis-tronco; Média: túneis sinuosos,
+    // ramificações, corredores, poços e bolsões; Micro: rugosidade fina das
+    // paredes. A caverna nasce de campos de ruído com domínio retorcido
+    // (formas arredondadas, sem grades) + túneis esculpidos por splines com
+    // raio variável e contorno lobulado; ao final tudo é ligado à rede
+    // principal e bolsões minúsculos são fechados.
+
+    /// Campo macro de cavernas (0..1): regiões altas concentram sistemas
+    /// maiores e mais ramificados; regiões baixas ficam mais sólidas.
+    fn cave_macro(&self, x: f32, y: f32) -> f32 {
+        let seed = self.seed;
+        fbm2(x * 0.0030 + 3.7, y * 0.0046 + 1.9, seed ^ 0x33C, 3)
+    }
+
+    fn build_cave_fields(&self) -> (CaveField, CaveField) {
         let (w, h) = (self.w, self.h);
         let seed = self.seed;
-        for x in 0..w {
-            let xf = x as f32;
-            let sy = self.surface_at[x];
-            let top = sy + 8;
-            for y in top..HELL_Y {
-                let yf = y as f32;
-                // túneis "espaguete": faixa estreita em torno de 0.5 no ruído
-                let n = noise2(xf * 0.042, yf * 0.062, seed ^ 0x101);
-                let band = 0.040 + 0.018 * ((yf - sy as f32) / 200.0).clamp(0.0, 1.0);
-                let tunnel = (n - 0.5).abs() < band;
-                // cavernas maiores
-                let m = noise2(xf * 0.024 + 37.0, yf * 0.036 + 11.0, seed ^ 0x202);
-                let blob = m > 0.69 && y > sy + 20;
-                // salões profundos
-                let k = noise2(xf * 0.055 + 5.0, yf * 0.07 + 9.0, seed ^ 0x303);
-                let hall = k > 0.74 && y > sy + 60;
-                if (tunnel || blob || hall) && self.tiles[y * w + x] != AIR {
-                    self.tiles[y * w + x] = AIR;
+        let mut macro_f = CaveField::new(w, h, 8);
+        for gy in 0..macro_f.gh {
+            for gx in 0..macro_f.gw {
+                let x = (gx * 8) as f32;
+                let y = (gy * 8) as f32;
+                let m = fbm2(x * 0.0030 + 3.7, y * 0.0046 + 1.9, seed ^ 0x33C, 3);
+                macro_f.data[gy * macro_f.gw + gx] = m;
+            }
+        }
+        // Campo de cavernas amplas: fbm de 3 oitavas com o domínio retorcido
+        // por dois ruídos de baixa frequência (paredes curvas e irregulares).
+        let mut cav = CaveField::new(w, h, 2);
+        for gy in 0..cav.gh {
+            for gx in 0..cav.gw {
+                let x = (gx * 2) as f32;
+                let y = (gy * 2) as f32;
+                let w1 = fbm2(x * 0.0042, y * 0.0062, seed ^ 0x11A, 2);
+                let w2 = fbm2(x * 0.0042 + 13.7, y * 0.0062 + 7.3, seed ^ 0x22B, 2);
+                let cx = x * 0.0105 + (w1 - 0.5) * 2.8;
+                let cy = y * 0.0165 + (w2 - 0.5) * 2.8;
+                cav.data[gy * cav.gw + gx] = fbm2(cx, cy, seed ^ 0x44D, 3);
+            }
+        }
+        (macro_f, cav)
+    }
+
+    fn carve_cell_soft(&mut self, tx: i32, ty: i32, allow_surface: bool) {
+        let w = self.w as i32;
+        if tx < 2 || tx >= w - 2 || ty < 2 || ty >= HELL_Y as i32 - 1 {
+            return;
+        }
+        let xu = tx as usize;
+        let yu = ty as usize;
+        let sy = self.surface_at[xu] as i32;
+        if !allow_surface && ty <= sy + 4 {
+            return;
+        }
+        let cur = self.tiles[yu * self.w + xu];
+        if cur == AIR || cur == WATER || cur == LAVA {
+            return;
+        }
+        // nunca escava a base de sustentação de água de superfície
+        if yu > 0 && self.tiles[(yu - 1) * self.w + xu] == WATER {
+            return;
+        }
+        self.tiles[yu * self.w + xu] = AIR;
+    }
+
+    /// Escava uma elipse orgânica: harmônicos no contorno quebram o formato
+    /// oval, criando saliências, reentrâncias e curvas naturais.
+    fn carve_blob(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        harm: f32,
+        phase: f32,
+        allow_surface: bool,
+    ) {
+        if rx <= 0.3 || ry <= 0.3 {
+            return;
+        }
+        let maxr = rx.max(ry) * (1.0 + harm) + 1.5;
+        let x0 = (cx - maxr).floor() as i32;
+        let x1 = (cx + maxr).ceil() as i32;
+        let y0 = (cy - maxr).floor() as i32;
+        let y1 = (cy + maxr).ceil() as i32;
+        for ty in y0..=y1 {
+            for tx in x0..=x1 {
+                let dx = tx as f32 + 0.5 - cx;
+                let dy = ty as f32 + 0.5 - cy;
+                let ang = dy.atan2(dx);
+                let s = 1.0
+                    + harm
+                        * (0.55 * (ang * 3.0 + phase).sin()
+                            + 0.30 * (ang * 5.0 - phase * 1.7).sin()
+                            + 0.15 * (ang * 2.0 + phase * 0.5).sin());
+                let nx = dx / (rx * s);
+                let ny = dy / (ry * s);
+                if nx * nx + ny * ny <= 1.0 {
+                    self.carve_cell_soft(tx, ty, allow_surface);
                 }
             }
         }
-        // túneis artificiais: "vermes" que cavam caminhos sinuosos
-        let k = (w / 1000).max(1);
-        for _ in 0..120 * k {
-            let mut x = rng.range(10, (w - 10) as i32) as f32;
-            let sy = self.surface_at[x as usize] as f32;
-            let mut y = sy + rng.range(12, 60) as f32;
-            let mut ang = rng.f32() * std::f32::consts::TAU;
-            let steps = rng.range(80, 200);
-            let radius = 1.0 + rng.f32() * 1.6;
-            for _ in 0..steps {
-                ang += (rng.f32() - 0.5) * 0.55;
-                // tende a descer
-                let down = std::f32::consts::FRAC_PI_2;
-                ang = ang * 0.96 + down * 0.04;
-                x = (x + ang.cos() * 1.1).clamp(4.0, (w - 5) as f32);
-                y = (y + ang.sin() * 0.8).clamp(sy + 8.0, (HELL_Y - 2) as f32);
-                let r = radius.ceil() as i32;
-                for dy in -r..=r {
-                    for dx in -r..=r {
-                        if (dx * dx + dy * dy) as f32 <= radius * radius {
-                            let tx = x as i32 + dx;
-                            let ty = y as i32 + dy;
-                            if tx > 2 && ty > 2 && (tx as usize) < w - 2 && (ty as usize) < HELL_Y - 1 {
-                                let sy_here = self.surface_at[tx as usize];
-                                if ty > (sy_here + 7) as i32 {
-                                    self.tiles[ty as usize * w + tx as usize] = AIR;
-                                }
-                            }
+    }
+
+    /// Grande salão ou bolsão: elipse principal + lóbulos deslocados para um
+    /// contorno irregular, sem paredes retas.
+    fn carve_room(
+        &mut self,
+        rng: &mut Rng,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        lobes: i32,
+        allow_surface: bool,
+    ) {
+        use std::f32::consts::TAU;
+        let phase = rng.f32() * TAU;
+        self.carve_blob(cx, cy, rx, ry, 0.24, phase, allow_surface);
+        for j in 0..lobes {
+            let ang = phase + j as f32 * 2.1 + rng.f32() * 0.6;
+            let off = 0.35 + rng.f32() * 0.35;
+            let lx = cx + ang.cos() * rx * off;
+            let ly = cy + ang.sin() * ry * off * 0.8;
+            let lrx = rx * (0.42 + rng.f32() * 0.25);
+            let lry = ry * (0.42 + rng.f32() * 0.25);
+            self.carve_blob(lx, ly, lrx, lry, 0.26, phase + j as f32 * 1.7, allow_surface);
+        }
+    }
+
+    fn nearest_cave_node(nodes: &[(f32, f32)], x: f32, y: f32) -> Option<(f32, f32, f32)> {
+        let mut best: Option<(f32, f32, f32)> = None;
+        for &(nx, ny) in nodes {
+            let dx = nx - x;
+            let dy = ny - y;
+            let d2 = dx * dx + dy * dy;
+            if best.map(|b| d2 < b.2).unwrap_or(true) {
+                best = Some((nx, ny, d2));
+            }
+        }
+        best
+    }
+
+    /// Liga um ponto novo à rede de cavernas existente por uma passagem
+    /// sinuosa.
+    fn attach_point(
+        &mut self,
+        rng: &mut Rng,
+        nodes: &mut Vec<(f32, f32)>,
+        x: f32,
+        y: f32,
+        radius: f32,
+    ) {
+        if let Some((nx, ny, d2)) = Self::nearest_cave_node(nodes, x, y) {
+            if d2 > 4.0 {
+                let phase = rng.f32() * 20.0;
+                self.carve_connector(x, y, nx, ny, radius, phase, nodes);
+            }
+        }
+    }
+
+    /// Liga o sistema recém-escavado (em `local`) à rede global pelo par de
+    /// nós mais próximos, garantindo um único grande sistema interligado.
+    fn connect_local_to_network(
+        &mut self,
+        rng: &mut Rng,
+        local: &[(f32, f32)],
+        nodes: &mut Vec<(f32, f32)>,
+        radius: f32,
+    ) {
+        if local.is_empty() || nodes.is_empty() {
+            return;
+        }
+        let mut best: Option<(f32, f32, f32, f32, f32)> = None;
+        for &(lx, ly) in local {
+            let xu = lx.clamp(0.0, (self.w - 1) as f32) as usize;
+            if ly < self.surface_at[xu] as f32 + 18.0 {
+                continue;
+            }
+            if let Some((nx, ny, d2)) = Self::nearest_cave_node(nodes, lx, ly) {
+                if best.map(|b| d2 < b.0).unwrap_or(true) {
+                    best = Some((d2, lx, ly, nx, ny));
+                }
+            }
+        }
+        if let Some((d2, lx, ly, nx, ny)) = best {
+            if d2 > 4.0 {
+                let phase = rng.f32() * 20.0;
+                self.carve_connector(lx, ly, nx, ny, radius, phase, nodes);
+            }
+        }
+    }
+
+    /// Escolhe um ponto já escavado da rede dentro de uma faixa de
+    /// profundidade (tiles abaixo da superfície).
+    fn pick_network_node(
+        &self,
+        rng: &mut Rng,
+        nodes: &[(f32, f32)],
+        min_depth: f32,
+        max_depth: f32,
+    ) -> Option<(f32, f32)> {
+        if nodes.is_empty() {
+            return None;
+        }
+        for _ in 0..48 {
+            let &(nx, ny) = &nodes[rng.range(0, nodes.len() as i32) as usize];
+            let xu = nx.clamp(0.0, (self.w - 1) as f32) as usize;
+            let depth = ny - self.surface_at[xu] as f32;
+            if depth >= min_depth && depth <= max_depth {
+                return Some((nx, ny));
+            }
+        }
+        None
+    }
+
+    /// Túnel sinuoso com rumo ondulante, raio variável (ruído médio + campo
+    /// macro + profundidade + bioma), contorno lobulado, ramificações e
+    /// salas ocasionais. A direção é suavizada e desviada das fronteiras
+    /// (superfície, inferno e bordas do mundo) sem cantos retos.
+    fn carve_worm_system(
+        &mut self,
+        rng: &mut Rng,
+        start: Worm,
+        max_branch_depth: u8,
+        nodes: &mut Vec<(f32, f32)>,
+    ) {
+        let seed = self.seed;
+        let mut stack = vec![start];
+        while let Some(mut worm) = stack.pop() {
+            let mut next_branch = rng.range(20, 40) as usize;
+            let mut branches_made = 0usize;
+            let total = worm.steps.max(1);
+            let mut room_at = if worm.room_chance > 0.0 {
+                rng.range(32, 72) as usize
+            } else {
+                usize::MAX
+            };
+            for step in 0..worm.steps {
+                if step >= next_branch && worm.depth < max_branch_depth && branches_made < 3 {
+                    let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
+                    let bang = worm.ang + side * (0.6 + rng.f32() * 0.7);
+                    let remain = (total - step) as f32;
+                    let bsteps = ((remain * (0.35 + rng.f32() * 0.4)) as usize).max(24);
+                    let bradius = (worm.radius * (0.68 + rng.f32() * 0.22)).max(2.0);
+                    stack.push(Worm {
+                        x: worm.x,
+                        y: worm.y,
+                        ang: bang,
+                        base_ang: bang,
+                        steps: bsteps,
+                        radius: bradius,
+                        phase: rng.f32() * 20.0,
+                        depth: worm.depth + 1,
+                        allow_surface: false,
+                        room_chance: worm.room_chance * 0.5,
+                        taper: true,
+                    });
+                    branches_made += 1;
+                    next_branch += rng.range(28, 56) as usize;
+                }
+                let t = step as f32;
+                // rumo ondulante em duas frequências (curvas amplas + serpenteio)
+                let wob = (noise1(t * 0.032 + worm.phase, seed ^ 0x77A) - 0.5) * 2.35
+                    + (noise1(t * 0.084 + worm.phase * 2.3, seed ^ 0x771) - 0.5) * 0.9;
+                let mut tx = (worm.base_ang + wob).cos();
+                let mut ty = (worm.base_ang + wob).sin();
+                let xu = worm.x.clamp(0.0, (self.w - 1) as f32) as usize;
+                let sy = self.surface_at[xu] as f32;
+                let min_y = sy + 9.0;
+                let max_y = HELL_Y as f32 - 8.0;
+                if worm.y < min_y + 8.0 {
+                    let k = ((min_y + 8.0 - worm.y) / 8.0).clamp(0.0, 1.0);
+                    ty += k * 2.6;
+                }
+                if worm.y > max_y - 8.0 {
+                    let k = ((worm.y - (max_y - 8.0)) / 8.0).clamp(0.0, 1.0);
+                    ty -= k * 2.6;
+                }
+                if worm.x < 18.0 {
+                    tx += ((18.0 - worm.x) / 18.0) * 2.2;
+                }
+                if worm.x > self.w as f32 - 18.0 {
+                    tx -= ((worm.x - (self.w as f32 - 18.0)) / 18.0) * 2.2;
+                }
+                let target = ty.atan2(tx);
+                let diff = wrap_angle(target - worm.ang);
+                worm.ang += diff * 0.22;
+                let stride = 1.1 + 0.25 * noise1(t * 0.035, seed ^ 0x773);
+                worm.x += worm.ang.cos() * stride;
+                worm.y += worm.ang.sin() * stride;
+                worm.x = worm.x.clamp(5.0, (self.w - 6) as f32);
+                worm.y = worm.y.clamp(5.0, (HELL_Y - 4) as f32);
+                let taper = if worm.taper {
+                    let e = (t / 9.0)
+                        .min(1.0)
+                        .min(((total as f32 - t) / 9.0).max(0.0));
+                    0.76 + 0.24 * smooth01(e)
+                } else {
+                    1.0
+                };
+                let xi = worm.x.clamp(0.0, (self.w - 1) as f32) as usize;
+                let mval = self.cave_macro(worm.x, worm.y);
+                let (bmx, bmy) = match self.biome_at[xi] {
+                    Biome::Forest => (1.0, 1.0),
+                    Biome::Desert => (1.14, 0.92),
+                    Biome::Snow => (0.92, 1.06),
+                };
+                let depth = ((worm.y - self.surface_at[xi] as f32)
+                    / (HELL_Y as f32 - self.surface_at[xi] as f32).max(1.0))
+                    .clamp(0.0, 1.0);
+                let radius = (worm.radius
+                    * (0.82 + 0.42 * mval)
+                    * (0.92 + 0.18 * depth)
+                    * (0.78 + 0.48 * noise1(t * 0.022 + worm.phase * 1.7, seed ^ 0x78B))
+                    * taper)
+                    .max(2.0);
+                let phase = worm.phase + t * 0.014;
+                self.carve_blob(
+                    worm.x,
+                    worm.y,
+                    radius * 1.05 * bmx,
+                    radius * 0.96 * bmy,
+                    0.20,
+                    phase,
+                    worm.allow_surface,
+                );
+                if step == room_at {
+                    if rng.chance(worm.room_chance) {
+                        let rx = radius * (1.7 + rng.f32() * 0.9) * bmx;
+                        let ry = radius * (1.15 + rng.f32() * 0.55) * bmy;
+                        let rp = rng.f32() * std::f32::consts::TAU;
+                        self.carve_blob(worm.x, worm.y, rx, ry, 0.25, rp, worm.allow_surface);
+                    }
+                    room_at += rng.range(45, 92) as usize;
+                }
+                if step % 6 == 0
+                    && nodes.len() < 14000
+                    && worm.y > self.surface_at[xi] as f32 + 12.0
+                {
+                    nodes.push((worm.x, worm.y));
+                }
+            }
+        }
+    }
+
+    /// Passagem sinuosa entre dois pontos (usada para ligar sistemas, bolsões
+    /// e câmaras). O desvio lateral cresce com o comprimento e some nas
+    /// pontas; o traçado é mantido abaixo da superfície.
+    fn carve_connector(
+        &mut self,
+        ax: f32,
+        ay: f32,
+        bx: f32,
+        by: f32,
+        radius: f32,
+        phase: f32,
+        nodes: &mut Vec<(f32, f32)>,
+    ) {
+        let dx = bx - ax;
+        let dy = by - ay;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist < 0.5 {
+            return;
+        }
+        let steps = ((dist / 0.8).ceil() as usize).max(2);
+        let px = -dy / dist;
+        let py = dx / dist;
+        let seed = self.seed;
+        let amp = (dist * 0.075).clamp(2.0, 55.0);
+        let waves = (dist / 150.0).max(2.0);
+        // desvio vertical suave para não raspar a superfície em colinas
+        let mut dip = 0.0f32;
+        for k in 1..40 {
+            let t = k as f32 / 40.0;
+            let bx = (ax + dx * t).clamp(5.0, (self.w - 6) as f32);
+            let xi = bx as usize;
+            let arc = (t * std::f32::consts::PI).sin();
+            let min_y = self.surface_at[xi] as f32 + 9.0;
+            let by = ay + dy * t;
+            if by < min_y {
+                let need = (min_y - by) / arc.max(0.15);
+                if need > dip {
+                    dip = need;
+                }
+            }
+        }
+        let dip = dip.min(260.0);
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let arc = (t * std::f32::consts::PI).sin();
+            let wob = ((noise1(t * waves + phase, seed ^ 0x79C) - 0.5) * 2.0
+                + (noise1(t * waves * 2.2 + phase * 2.1, seed ^ 0x79D) - 0.5) * 0.7)
+                * amp
+                * arc;
+            let x = (ax + dx * t + px * wob).clamp(5.0, (self.w - 6) as f32);
+            let xi = x as usize;
+            let min_y = self.surface_at[xi] as f32 + 7.0;
+            let y = (ay + dy * t + py * wob + dip * arc)
+                .max(min_y)
+                .clamp(5.0, (HELL_Y - 4) as f32);
+            let r = (radius * (0.95 + 0.14 * noise1(t * 3.0 + phase * 1.3, seed ^ 0x7AD)))
+                .max(1.9);
+            self.carve_blob(x, y, r, r * 0.95, 0.14, phase + t * 3.0, false);
+            if i % 9 == 0 && nodes.len() < 14000 && y > self.surface_at[xi] as f32 + 12.0 {
+                nodes.push((x, y));
+            }
+        }
+    }
+
+    /// Campo de cavernas amplas: manchas arredondadas e redes sinuosas que
+    /// variam com profundidade, bioma e concentração macro.
+    fn carve_noise_caves(&mut self, macro_f: &CaveField, cav: &CaveField) {
+        let w = self.w;
+        let seed = self.seed;
+        for x in 4..w - 4 {
+            let sy = self.surface_at[x];
+            let top = sy + 7;
+            if top + 6 >= HELL_Y - 2 {
+                continue;
+            }
+            let xf = x as f32;
+            let biome_adj = match self.biome_at[x] {
+                Biome::Forest => 0.0,
+                Biome::Desert => -0.028,
+                Biome::Snow => 0.026,
+            };
+            for y in top..HELL_Y - 2 {
+                let cur = self.tiles[y * w + x];
+                if !matches!(cur, STONE | DIRT | SAND | SANDSTONE | SNOW | GRASS) {
+                    continue;
+                }
+                let yf = y as f32;
+                let depth = (y - top) as f32 / (HELL_Y - 2 - top) as f32;
+                let ds = smooth01(depth);
+                let m = macro_f.sample(xf, yf);
+                let ms = smooth01((m - 0.28) / 0.44);
+                let near_surface = 0.05 * (1.0 - ds) * (1.0 - ds) * (1.0 - ds);
+                let th = 0.668 + biome_adj + near_surface - 0.048 * ds - (ms - 0.5) * 0.085;
+                let c = cav.sample(xf, yf);
+                if c > th - 0.015 {
+                    // perturbação fina apenas na borda (micro escala) para a
+                    // fronteira não ficar lisa demais
+                    let micro = (noise2(xf * 0.16, yf * 0.16, seed ^ 0x66F) - 0.5) * 0.030;
+                    if c + micro > th {
+                        self.tiles[y * w + x] = AIR;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Micro escala: talha reentrâncias de 1 bloco nas paredes de rocha
+    /// expostas, dando textura rochosa sem fechar passagens (só alarga).
+    fn apply_micro_roughness(&mut self) {
+        let w = self.w;
+        let src = self.tiles.clone();
+        let seed = self.seed;
+        let solid_nat = |t: u8| matches!(t, STONE | DIRT | SAND | SANDSTONE | SNOW | GRASS);
+        for x in 3..w.saturating_sub(3) {
+            let top = self.surface_at[x] + 6;
+            if top + 4 >= HELL_Y {
+                continue;
+            }
+            for y in top..HELL_Y - 2 {
+                let i = y * w + x;
+                if !solid_nat(src[i]) {
+                    continue;
+                }
+                let adj_air = src[i - 1] == AIR
+                    || src[i + 1] == AIR
+                    || src[i - w] == AIR
+                    || src[i + w] == AIR;
+                if !adj_air {
+                    continue;
+                }
+                let n = noise2(x as f32 * 0.55, y as f32 * 0.55, seed ^ 0x81A) * 0.72
+                    + noise2(x as f32 * 1.15 + 5.0, y as f32 * 1.15 + 2.0, seed ^ 0x81B) * 0.28;
+                if n > 0.60 {
+                    self.tiles[i] = AIR;
+                }
+            }
+        }
+    }
+
+    /// Limpeza e garantia de conectividade: fecha bolsões minúsculos de ar e
+    /// liga qualquer sistema subterrâneo isolado à rede principal por uma
+    /// passagem sinuosa, para não existirem cavernas inalcançáveis.
+    fn cleanup_and_connect_caves(&mut self, rng: &mut Rng) {
+        use std::collections::VecDeque;
+        const MIN_POCKET: usize = 12;
+        let (w, rows) = (self.w, HELL_Y);
+        let total = w * rows;
+
+        // 1) rotula todos os componentes de ar (inclui o céu)
+        let mut labels = vec![0i32; total];
+        let mut sizes: Vec<usize> = vec![0];
+        let mut queue: VecDeque<usize> = VecDeque::new();
+        for y in 0..rows {
+            for x in 0..w {
+                let idx = y * w + x;
+                if self.tiles[idx] != AIR || labels[idx] != 0 {
+                    continue;
+                }
+                let cid = sizes.len() as i32;
+                sizes.push(0);
+                labels[idx] = cid;
+                queue.push_back(idx);
+                while let Some(ci) = queue.pop_front() {
+                    sizes[cid as usize] += 1;
+                    let cx = ci % w;
+                    let cy = ci / w;
+                    if cx > 0 {
+                        let ni = ci - 1;
+                        if self.tiles[ni] == AIR && labels[ni] == 0 {
+                            labels[ni] = cid;
+                            queue.push_back(ni);
+                        }
+                    }
+                    if cx + 1 < w {
+                        let ni = ci + 1;
+                        if self.tiles[ni] == AIR && labels[ni] == 0 {
+                            labels[ni] = cid;
+                            queue.push_back(ni);
+                        }
+                    }
+                    if cy > 0 {
+                        let ni = ci - w;
+                        if self.tiles[ni] == AIR && labels[ni] == 0 {
+                            labels[ni] = cid;
+                            queue.push_back(ni);
+                        }
+                    }
+                    if cy + 1 < rows {
+                        let ni = ci + w;
+                        if self.tiles[ni] == AIR && labels[ni] == 0 {
+                            labels[ni] = cid;
+                            queue.push_back(ni);
                         }
                     }
                 }
             }
         }
+        let main = sizes
+            .iter()
+            .enumerate()
+            .skip(1)
+            .max_by_key(|&(_, &s)| s)
+            .map(|(i, _)| i as i32)
+            .unwrap_or(0);
+        if main == 0 {
+            return;
+        }
+
+        // 2) fecha bolsões minúsculos (ilhas de 1..11 tiles) devolvendo rocha
+        for y in 0..rows {
+            for x in 0..w {
+                let idx = y * w + x;
+                if self.tiles[idx] != AIR {
+                    continue;
+                }
+                let cid = labels[idx];
+                if cid == main || sizes[cid as usize] >= MIN_POCKET {
+                    continue;
+                }
+                let fill = [idx.wrapping_sub(1), idx + 1, idx.wrapping_sub(w), idx + w]
+                    .iter()
+                    .map(|&ni| self.tiles[ni])
+                    .find(|&t| matches!(t, STONE | DIRT | SAND | SANDSTONE | SNOW))
+                    .unwrap_or(STONE);
+                self.tiles[idx] = fill;
+            }
+        }
+
+        // 3) BFS multi-fonte a partir do ar da rede principal no subsolo:
+        // distância e pai até o ponto mais próximo da rede principal.
+        let mut dist = vec![u32::MAX; total];
+        let mut parent = vec![u32::MAX; total];
+        let mut q: VecDeque<usize> = VecDeque::new();
+        let mut in_domain = |x: usize, y: usize| -> bool {
+            x >= 4 && x + 4 < w && y >= 5 && y + 2 < rows && y >= self.surface_at[x] + 5
+        };
+        for y in 0..rows {
+            for x in 0..w {
+                let idx = y * w + x;
+                if labels[idx] == main && in_domain(x, y) {
+                    dist[idx] = 0;
+                    q.push_back(idx);
+                }
+            }
+        }
+        while let Some(ci) = q.pop_front() {
+            let d = dist[ci];
+            let cx = ci % w;
+            let cy = ci / w;
+            let mut push = |ni: usize, nx: usize, ny: usize| {
+                if dist[ni] == u32::MAX && in_domain(nx, ny) {
+                    dist[ni] = d + 1;
+                    parent[ni] = ci as u32;
+                    q.push_back(ni);
+                }
+            };
+            if cx > 4 {
+                push(ci - 1, cx - 1, cy);
+            }
+            if cx + 5 < w {
+                push(ci + 1, cx + 1, cy);
+            }
+            if cy > 5 {
+                push(ci - w, cx, cy - 1);
+            }
+            if cy + 3 < rows {
+                push(ci + w, cx, cy + 1);
+            }
+        }
+
+        // 4) para cada componente isolado grande, escolhe a célula mais perto
+        // da rede e escava uma passagem sinuosa até ela.
+        let ncomp = sizes.len();
+        let mut best: Vec<(u32, usize)> = vec![(u32::MAX, 0); ncomp];
+        for y in 5..rows - 2 {
+            for x in 4..w - 4 {
+                let idx = y * w + x;
+                if self.tiles[idx] != AIR {
+                    continue;
+                }
+                let cid = labels[idx] as usize;
+                if cid == main as usize || sizes[cid] < MIN_POCKET || dist[idx] == u32::MAX {
+                    continue;
+                }
+                if dist[idx] < best[cid].0 {
+                    best[cid] = (dist[idx], idx);
+                }
+            }
+        }
+        let mut dummy_nodes: Vec<(f32, f32)> = Vec::new();
+        for cid in 1..ncomp {
+            if cid as i32 == main || sizes[cid] < MIN_POCKET || best[cid].0 == u32::MAX {
+                continue;
+            }
+            // reconstrói o caminho do componente até a rede principal
+            let mut path: Vec<(f32, f32)> = Vec::new();
+            let mut cur = best[cid].1;
+            let mut guard = 0usize;
+            loop {
+                path.push(((cur % w) as f32 + 0.5, (cur / w) as f32 + 0.5));
+                let p = parent[cur];
+                if p == u32::MAX || dist[cur] == 0 || guard > 3000 {
+                    break;
+                }
+                cur = p as usize;
+                guard += 1;
+            }
+            if path.len() < 2 {
+                continue;
+            }
+            path.reverse(); // começa na rede principal e termina no componente
+            let n = path.len();
+            let a = path[0];
+            let b = path[n - 1];
+            let cdx = b.0 - a.0;
+            let cdy = b.1 - a.1;
+            let clen = (cdx * cdx + cdy * cdy).sqrt().max(1.0);
+            let nx = -cdy / clen;
+            let ny = cdx / clen;
+            let amp = (clen * 0.10).clamp(1.5, 18.0);
+            let waves = (clen / 110.0).clamp(1.0, 5.0);
+            let phase = rng.f32() * 20.0;
+            for (i, &(px, py)) in path.iter().enumerate() {
+                let t = i as f32 / (n - 1).max(1) as f32;
+                let arc = (t * std::f32::consts::PI).sin();
+                let wob = (noise1(t * waves * 2.0 + phase, self.seed ^ 0x7C1) - 0.5)
+                    * 2.0
+                    * amp
+                    * arc;
+                let x = (px + nx * wob).clamp(5.0, (w - 6) as f32);
+                let xi = x as usize;
+                let min_y = self.surface_at[xi] as f32 + 7.0;
+                let y = (py + ny * wob)
+                    .max(min_y)
+                    .clamp(4.0, (HELL_Y - 4) as f32);
+                let r = 1.95 + 0.25 * noise1(t * 15.0 + phase, self.seed ^ 0x7D2);
+                self.carve_blob(x, y, r, r * 0.95, 0.13, phase + t * 4.0, false);
+            }
+        }
+    }
+
+    fn carve_caves(&mut self, rng: &mut Rng) {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let w = self.w;
+        let k = (w / 1000).max(1);
+        let mut nodes: Vec<(f32, f32)> = Vec::new();
+
+        // 0) Campos de ruído (macro + cavernas amplas) e escavação orgânica
+        let (macro_f, cav_f) = self.build_cave_fields();
+        self.carve_noise_caves(&macro_f, &cav_f);
+
+        // 1) Entradas de caverna na superfície: escolhidas espalhadas e em
+        // ordem da esquerda para a direita; cada uma é ligada à rede
+        // existente (a primeira inicia a rede), formando um grande sistema.
+        let mut entrance_x: Vec<f32> = Vec::new();
+        let mut tries = 0usize;
+        while entrance_x.len() < 2 * k && tries < 40 * k {
+            tries += 1;
+            let x = rng.range(30, (w - 30) as i32) as f32;
+            if (x - w as f32 * 0.5).abs() < 42.0 {
+                continue;
+            }
+            if entrance_x.iter().any(|&ox| (ox - x).abs() < 230.0) {
+                continue;
+            }
+            let xi = x as usize;
+            let sy = self.surface_at[xi];
+            // evita abrir buraco dentro de lagos de superfície
+            if (sy.saturating_sub(4)..sy).any(|y| self.tiles[y * w + xi] == WATER) {
+                continue;
+            }
+            entrance_x.push(x);
+        }
+        entrance_x.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        for x in entrance_x {
+            let xi = x as usize;
+            let sy = self.surface_at[xi];
+            let ang = FRAC_PI_2 + (rng.f32() - 0.5) * 0.7;
+            let steps = rng.range(80, 145) as usize;
+            let radius = 2.3 + rng.f32() * 0.7;
+            let phase = rng.f32() * 20.0;
+            let start = Worm {
+                x,
+                y: sy as f32 - 1.0,
+                ang,
+                base_ang: ang,
+                steps,
+                radius,
+                phase,
+                depth: 0,
+                allow_surface: true,
+                room_chance: 0.22,
+                taper: true,
+            };
+            let mut local: Vec<(f32, f32)> = Vec::new();
+            self.carve_worm_system(rng, start, 1, &mut local);
+            if !nodes.is_empty() {
+                let cr = 2.7 + rng.f32() * 0.4;
+                self.connect_local_to_network(rng, &local, &mut nodes, cr);
+            }
+            nodes.extend(local);
+        }
+
+        // 2) Macro: grandes câmaras/salões raros em zonas de campo macro alto,
+        // ligados à rede e com braços grossos saindo deles.
+        let n_chambers = (2 + k / 2).max(2) as usize;
+        let mut chambers: Vec<(f32, f32)> = Vec::new();
+        for _ in 0..n_chambers {
+            let mut best: Option<(f32, f32, f32)> = None;
+            for _ in 0..16 {
+                let cx = rng.range(70, (w - 70) as i32) as f32;
+                let xi = cx as usize;
+                let sy = self.surface_at[xi] as f32;
+                let lo = sy + 95.0;
+                let hi = HELL_Y as f32 - 30.0;
+                if hi <= lo + 15.0 {
+                    continue;
+                }
+                let cy = lo + rng.f32() * (hi - lo);
+                let m = self.cave_macro(cx, cy);
+                let close = chambers
+                    .iter()
+                    .any(|&(ox, oy)| ((ox - cx).powi(2) + (oy - cy).powi(2)).sqrt() < 220.0);
+                let score = m - if close { 0.6 } else { 0.0 };
+                if best.map(|b| score > b.2).unwrap_or(true) {
+                    best = Some((cx, cy, score));
+                }
+            }
+            let Some((cx, cy, _)) = best else { continue };
+            let xi = cx as usize;
+            let m = self.cave_macro(cx, cy);
+            let (bx, by) = match self.biome_at[xi] {
+                Biome::Forest => (1.0, 1.0),
+                Biome::Desert => (1.18, 1.04),
+                Biome::Snow => (0.92, 1.08),
+            };
+            let size = 0.9 + 0.42 * m;
+            let rx = (13.5 + rng.f32() * 9.0) * size * bx;
+            let ry = (6.5 + rng.f32() * 4.5) * (0.9 + 0.28 * m) * by;
+            self.carve_room(rng, cx, cy, rx, ry, 3, false);
+            if !nodes.is_empty() {
+                let cr = 3.1 + rng.f32() * 0.4;
+                self.attach_point(rng, &mut nodes, cx, cy, cr);
+            }
+            nodes.push((cx, cy));
+            for j in 0..6 {
+                let a = j as f32 * TAU / 6.0 + rng.f32();
+                nodes.push((cx + a.cos() * rx * 0.55, cy + a.sin() * ry * 0.55));
+            }
+            chambers.push((cx, cy));
+            let arms = 2 + if rng.chance(0.4) { 1 } else { 0 };
+            for _ in 0..arms {
+                let ang = rng.f32() * TAU;
+                let steps = rng.range(70, 135) as usize;
+                let radius = (3.0 + rng.f32() * 1.4) * (0.85 + 0.3 * m);
+                let phase = rng.f32() * 20.0;
+                let start = Worm {
+                    x: cx,
+                    y: cy,
+                    ang,
+                    base_ang: ang,
+                    steps,
+                    radius,
+                    phase,
+                    depth: 1,
+                    allow_surface: false,
+                    room_chance: 0.25,
+                    taper: true,
+                };
+                self.carve_worm_system(rng, start, 1, &mut nodes);
+            }
+        }
+
+        // 3) Macro: túneis-tronco longos e grossos que ampliam a rede.
+        for _ in 0..k {
+            let (x, y, from_node) = if rng.chance(0.6) {
+                match self.pick_network_node(rng, &nodes, 55.0, 320.0) {
+                    Some((nx, ny)) => (nx, ny, true),
+                    None => (0.0, 0.0, false),
+                }
+            } else {
+                (0.0, 0.0, false)
+            };
+            let (x, y) = if from_node {
+                (x, y)
+            } else {
+                let x = rng.range(20, (w - 20) as i32) as f32;
+                let xi = x as usize;
+                let sy = self.surface_at[xi] as f32;
+                let lo = sy + 55.0;
+                let hi = HELL_Y as f32 - 28.0;
+                if hi <= lo {
+                    continue;
+                }
+                (x, lo + rng.f32() * (hi - lo))
+            };
+            if !from_node {
+                self.attach_point(rng, &mut nodes, x, y, 2.8);
+            }
+            let ang = if rng.chance(0.55) {
+                (rng.f32() - 0.5) * 0.9
+            } else {
+                FRAC_PI_2 + (rng.f32() - 0.5) * 1.1
+            };
+            let steps = rng.range(150, 250) as usize;
+            let radius = 3.5 + rng.f32() * 1.6;
+            let phase = rng.f32() * 20.0;
+            let start = Worm {
+                x,
+                y,
+                ang,
+                base_ang: ang,
+                steps,
+                radius,
+                phase,
+                depth: 0,
+                allow_surface: false,
+                room_chance: 0.55,
+                taper: true,
+            };
+            self.carve_worm_system(rng, start, 2, &mut nodes);
+        }
+
+        // 4) Média: corredores horizontais (rasos/médios), poços verticais
+        // (profundos) e túneis pequenos de ligação, muitos brotando da rede.
+        for _ in 0..3 * k {
+            let (x, y, from_node) = if rng.chance(0.6) {
+                match self.pick_network_node(rng, &nodes, 20.0, 135.0) {
+                    Some((nx, ny)) => (nx, ny, true),
+                    None => (0.0, 0.0, false),
+                }
+            } else {
+                (0.0, 0.0, false)
+            };
+            let (x, y) = if from_node {
+                (x, y)
+            } else {
+                let x = rng.range(20, (w - 20) as i32) as f32;
+                let xi = x as usize;
+                let sy = self.surface_at[xi] as f32;
+                let lo = sy + 20.0;
+                let hi = (sy + 120.0).min(HELL_Y as f32 - 26.0);
+                if hi <= lo {
+                    continue;
+                }
+                (x, lo + rng.f32() * (hi - lo))
+            };
+            if !from_node {
+                self.attach_point(rng, &mut nodes, x, y, 2.2);
+            }
+            let ang = (rng.f32() - 0.5) * 1.0;
+            let steps = rng.range(60, 130) as usize;
+            let radius = 2.35 + rng.f32() * 0.9;
+            let phase = rng.f32() * 20.0;
+            let start = Worm {
+                x,
+                y,
+                ang,
+                base_ang: ang,
+                steps,
+                radius,
+                phase,
+                depth: 0,
+                allow_surface: false,
+                room_chance: 0.22,
+                taper: true,
+            };
+            self.carve_worm_system(rng, start, 1, &mut nodes);
+        }
+        for _ in 0..2 * k {
+            let (x, y, from_node) = if rng.chance(0.6) {
+                match self.pick_network_node(rng, &nodes, 70.0, 310.0) {
+                    Some((nx, ny)) => (nx, ny, true),
+                    None => (0.0, 0.0, false),
+                }
+            } else {
+                (0.0, 0.0, false)
+            };
+            let (x, y) = if from_node {
+                (x, y)
+            } else {
+                let x = rng.range(20, (w - 20) as i32) as f32;
+                let xi = x as usize;
+                let sy = self.surface_at[xi] as f32;
+                let lo = sy + 45.0;
+                let hi = HELL_Y as f32 - 55.0;
+                if hi <= lo {
+                    continue;
+                }
+                (x, lo + rng.f32() * (hi - lo))
+            };
+            if !from_node {
+                self.attach_point(rng, &mut nodes, x, y, 2.2);
+            }
+            let down = if rng.chance(0.62) { 1.0 } else { -1.0 };
+            let ang = down * FRAC_PI_2 + (rng.f32() - 0.5) * 0.6;
+            let steps = rng.range(70, 135) as usize;
+            let radius = 2.3 + rng.f32() * 0.85;
+            let phase = rng.f32() * 20.0;
+            let start = Worm {
+                x,
+                y,
+                ang,
+                base_ang: ang,
+                steps,
+                radius,
+                phase,
+                depth: 0,
+                allow_surface: false,
+                room_chance: 0.15,
+                taper: true,
+            };
+            self.carve_worm_system(rng, start, 1, &mut nodes);
+        }
+        for _ in 0..4 * k {
+            let (x, y, from_node) = if rng.chance(0.55) {
+                match self.pick_network_node(rng, &nodes, 18.0, 300.0) {
+                    Some((nx, ny)) => (nx, ny, true),
+                    None => (0.0, 0.0, false),
+                }
+            } else {
+                (0.0, 0.0, false)
+            };
+            let (x, y) = if from_node {
+                (x, y)
+            } else {
+                let x = rng.range(15, (w - 15) as i32) as f32;
+                let xi = x as usize;
+                let sy = self.surface_at[xi] as f32;
+                let lo = sy + 15.0;
+                let hi = HELL_Y as f32 - 15.0;
+                if hi <= lo {
+                    continue;
+                }
+                (x, lo + rng.f32() * (hi - lo))
+            };
+            if !from_node {
+                self.attach_point(rng, &mut nodes, x, y, 2.0);
+            }
+            let ang = rng.f32() * TAU;
+            let steps = rng.range(34, 78) as usize;
+            let radius = 2.1 + rng.f32() * 0.6;
+            let phase = rng.f32() * 20.0;
+            let start = Worm {
+                x,
+                y,
+                ang,
+                base_ang: ang,
+                steps,
+                radius,
+                phase,
+                depth: 0,
+                allow_surface: false,
+                room_chance: 0.1,
+                taper: true,
+            };
+            self.carve_worm_system(rng, start, 1, &mut nodes);
+        }
+
+        // 5) Média: bolsões arredondados, cada um ligado à rede por uma
+        // passagem estreita e sinuosa.
+        for _ in 0..6 * k {
+            let x = rng.range(15, (w - 15) as i32) as f32;
+            let xi = x as usize;
+            let sy = self.surface_at[xi] as f32;
+            let lo = sy + 25.0;
+            let hi = HELL_Y as f32 - 14.0;
+            if hi <= lo {
+                continue;
+            }
+            let y = lo + rng.f32() * (hi - lo);
+            let m = self.cave_macro(x, y);
+            let (bx, by) = match self.biome_at[xi] {
+                Biome::Forest => (1.0, 1.0),
+                Biome::Desert => (1.15, 0.96),
+                Biome::Snow => (0.92, 1.08),
+            };
+            let scale = (0.85 + 0.4 * m) * (0.8 + 0.45 * smooth01((y - lo) / (hi - lo).max(1.0)));
+            let rx = (3.0 + rng.f32() * 2.3) * scale * bx;
+            let ry = (2.2 + rng.f32() * 1.5) * scale * by;
+            self.attach_point(rng, &mut nodes, x, y, 2.0);
+            self.carve_room(rng, x, y, rx, ry, 1, false);
+            nodes.push((x, y));
+        }
+
+        // 6) Micro: rugosidade fina nas paredes
+        self.apply_micro_roughness();
+
+        // 7) Fecha bolsões minúsculos e liga sistemas isolados à rede
+        self.cleanup_and_connect_caves(rng);
     }
 
     fn build_hell(&mut self, rng: &mut Rng) {
@@ -915,7 +1987,10 @@ impl World {
             let y = rng.range(lo, hi) as usize;
             if self.tiles[y * w + x] == AIR
                 && self.tiles[(y - 1) * w + x] == AIR
+                && self.tiles[(y - 2) * w + x] == AIR
+                && self.tiles[(y - 3) * w + x] == AIR
                 && tile_def(self.tiles[(y + 1) * w + x]).solid
+                && !matches!(self.tiles[(y + 1) * w + x], CHEST | LIFE_CRYSTAL)
             {
                 self.tiles[y * w + x] = LIFE_CRYSTAL;
                 placed += 1;
@@ -936,8 +2011,19 @@ impl World {
             let y = rng.range(lo, hi) as usize;
             if self.tiles[y * w + x] != AIR
                 || self.tiles[(y - 1) * w + x] != AIR
+                || self.tiles[(y - 2) * w + x] != AIR
+                || self.tiles[(y - 3) * w + x] != AIR
                 || !tile_def(self.tiles[(y + 1) * w + x]).solid
+                || matches!(self.tiles[(y + 1) * w + x], CHEST | LIFE_CRYSTAL)
             {
+                continue;
+            }
+            // não empilha baú em cima de cristal/baú nem tapa o espaço livre
+            // acima de um cristal já colocado
+            let blocks_headroom = (1..=3).any(|dy| {
+                matches!(self.tiles[(y + dy) * w + x], CHEST | LIFE_CRYSTAL)
+            });
+            if blocks_headroom {
                 continue;
             }
             self.tiles[y * w + x] = CHEST;
@@ -1104,27 +2190,52 @@ impl World {
         }
 
         // câmara: escava o interior, garante piso e paredes de pedra (mundo real,
-        // sem bloqueio invisível) e mantém a entrada pelo poço sob o tronco
+        // sem bloqueio invisível) e mantém a entrada pelo poço sob o tronco.
+        // Buracos de cavernas naturais que já cruzavam a casca são preservados
+        // para que a estrutura não corte sistemas de caverna existentes.
         let x0 = bx - half;
         let x1 = bx + half;
+        let oa_y0 = ceil.saturating_sub(1);
+        let oa_y1 = (cy + 4).min(h - 1);
+        let oa_x0 = x0.saturating_sub(1);
+        let oa_x1 = (x1 + 1).min(w - 1);
+        let oa_w = oa_x1 - oa_x0 + 1;
+        let was_air: Vec<bool> = (oa_y0..=oa_y1)
+            .flat_map(|y| (oa_x0..=oa_x1).map(move |x| (y, x)))
+            .map(|(y, x)| self.tiles[y * w + x] == AIR)
+            .collect();
+        let old_air = |x: usize, y: usize| -> bool {
+            if y >= oa_y0 && y <= oa_y1 && x >= oa_x0 && x <= oa_x1 {
+                was_air[(y - oa_y0) * oa_w + (x - oa_x0)]
+            } else {
+                false
+            }
+        };
         for x in (x0 - 1)..=(x1 + 1) {
             if x >= w {
                 continue;
             }
             for y in (ceil - 1)..ceil {
-                self.tiles[y * w + x] = STONE; // teto (será aberto no poço)
+                if !old_air(x, y) {
+                    self.tiles[y * w + x] = STONE; // teto (será aberto no poço)
+                }
             }
             for y in ceil..cy {
                 self.tiles[y * w + x] = AIR;
             }
             for y in cy..(cy + 4).min(h) {
-                self.tiles[y * w + x] = if y == cy { STONE } else { DIRT };
+                let center_floor = y == cy && (x as i32 - bx as i32).abs() <= 3;
+                if center_floor || !old_air(x, y) {
+                    self.tiles[y * w + x] = if y == cy { STONE } else { DIRT };
+                }
             }
         }
         for x in [x0 - 1, x1 + 1] {
             if x < w {
                 for y in (ceil - 1)..(cy + 4).min(h) {
-                    self.tiles[y * w + x] = STONE;
+                    if !old_air(x, y) {
+                        self.tiles[y * w + x] = STONE;
+                    }
                 }
             }
         }
@@ -1244,7 +2355,10 @@ impl World {
         // piso da câmara: altar no centro, baú com Semente Antiga à esquerda
         for y in cy..(cy + 4).min(h) {
             for x in x0..=x1 {
-                self.tiles[y * w + x] = if y == cy { STONE } else { DIRT };
+                let center_floor = y == cy && (x as i32 - bx as i32).abs() <= 3;
+                if center_floor || !old_air(x, y) {
+                    self.tiles[y * w + x] = if y == cy { STONE } else { DIRT };
+                }
             }
         }
         let ax = bx;
@@ -1673,6 +2787,209 @@ mod tests {
         // areia não deixa luz do céu atravessar
         assert!(w.sky[(sy + 30) * w.w + x] < 6);
     }
+
+    fn passavel(t: u8) -> bool {
+        !tile_def(t).solid
+    }
+
+    /// Inunda a partir do spawn por todos os tiles atravessáveis (ar, água,
+    /// lava, plantas, tochas, raízes...) e devolve o mapa de alcançados.
+    fn alcancaveis_do_spawn(w: &World) -> Vec<bool> {
+        let (sx, sy) = w.spawn_tile;
+        let mut start = (sx, sy.saturating_sub(2));
+        for y in sy.saturating_sub(4)..(sy + 2).min(w.h) {
+            for x in sx.saturating_sub(3)..=(sx + 3).min(w.w - 1) {
+                if passavel(w.tiles[y * w.w + x]) {
+                    start = (x, y);
+                    break;
+                }
+            }
+        }
+        if !passavel(w.tiles[start.1 * w.w + start.0]) {
+            start = (sx, sy);
+        }
+        let n = w.w * w.h;
+        let mut seen = vec![false; n];
+        let mut fila = std::collections::VecDeque::new();
+        let si = start.1 * w.w + start.0;
+        seen[si] = true;
+        fila.push_back(si);
+        while let Some(i) = fila.pop_front() {
+            let x = i % w.w;
+            let y = i / w.w;
+            let mut push = |nx: usize, ny: usize| {
+                let ni = ny * w.w + nx;
+                if !seen[ni] && passavel(w.tiles[ni]) {
+                    seen[ni] = true;
+                    fila.push_back(ni);
+                }
+            };
+            if x > 0 {
+                push(x - 1, y);
+            }
+            if x + 1 < w.w {
+                push(x + 1, y);
+            }
+            if y > 0 {
+                push(x, y - 1);
+            }
+            if y + 1 < w.h {
+                push(x, y + 1);
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn cavernas_multiescala_sao_organicas_e_conectadas() {
+        let w = World::generate(2024);
+        let W = w.w;
+        // ar subterrâneo: abaixo da superfície e acima do Inferno
+        let mut ar_sub = 0usize;
+        let mut total_sub = 0usize;
+        let mut alcanc = 0usize;
+        let seen = alcancaveis_do_spawn(&w);
+        for x in 4..W - 4 {
+            let sy = w.surface_at[x];
+            for y in (sy + 5)..HELL_Y {
+                total_sub += 1;
+                if w.tiles[y * W + x] == AIR {
+                    ar_sub += 1;
+                    if seen[y * W + x] {
+                        alcanc += 1;
+                    }
+                }
+            }
+        }
+        // ainda há muito terreno sólido para minerar/construir
+        let razao_ar = ar_sub as f32 / total_sub as f32;
+        assert!(
+            (0.12..0.38).contains(&razao_ar),
+            "proporção de ar subterrâneo fora do esperado: {razao_ar:.3}"
+        );
+        // praticamente todo o ar subterrâneo é alcançável a pé a partir do spawn
+        let conectado = alcanc as f32 / ar_sub as f32;
+        assert!(
+            conectado >= 0.97,
+            "cavernas desconectadas: {alcanc}/{ar_sub} ({conectado:.4})"
+        );
+        // salões médios/grandes: células de ar com vizinhança 11x11 toda livre
+        let mut prefix = vec![0i32; (W + 1) * (HELL_Y + 1)];
+        for y in 0..HELL_Y {
+            let mut row = 0i32;
+            for x in 0..W {
+                let a = if w.tiles[y * W + x] == AIR { 1 } else { 0 };
+                row += a;
+                prefix[(y + 1) * (W + 1) + (x + 1)] = prefix[y * (W + 1) + (x + 1)] + row;
+            }
+        }
+        let soma = |x0: usize, y0: usize, x1: usize, y1: usize| -> i32 {
+            let p = |x: usize, y: usize| prefix[y * (W + 1) + x];
+            p(x1, y1) - p(x0, y1) - p(x1, y0) + p(x0, y0)
+        };
+        let mut abertos_11 = 0usize;
+        for y in 5..HELL_Y - 5 {
+            for x in 5..W - 5 {
+                if w.tiles[y * W + x] == AIR && soma(x - 5, y - 5, x + 6, y + 6) == 121 {
+                    abertos_11 += 1;
+                }
+            }
+        }
+        assert!(abertos_11 > 2000, "poucos salões abertos (11x11): {abertos_11}");
+        // entradas na superfície: colunas com abertura para o subsolo
+        let mut entradas = 0usize;
+        for x in 10..W - 10 {
+            let sy = w.surface_at[x];
+            if (sy + 6..(sy + 40).min(HELL_Y)).any(|y| w.tiles[y * W + x] == AIR) {
+                entradas += 1;
+            }
+        }
+        assert!(entradas > 200, "poucas entradas de caverna: {entradas}");
+        // variação por semente
+        let outro = World::generate(777);
+        assert_ne!(w.tiles, outro.tiles);
+    }
+
+    #[test]
+    fn baus_e_cristais_das_cavernas_tem_espaco_livre() {
+        let w = World::generate(4242);
+        let W = w.w;
+        let mut baus = 0usize;
+        let mut cristais = 0usize;
+        for x in 6..W - 6 {
+            let sy = w.surface_at[x];
+            for y in (sy + 10)..HELL_Y - 4 {
+                let t = w.tiles[y * W + x];
+                if t != CHEST && t != LIFE_CRYSTAL {
+                    continue;
+                }
+                if t == CHEST {
+                    baus += 1;
+                } else {
+                    cristais += 1;
+                }
+                for dy in 1..=3 {
+                    assert_eq!(
+                        w.tiles[(y - dy) * W + x],
+                        AIR,
+                        "tile {t} em ({x},{y}) sem espaço livre {dy} acima"
+                    );
+                }
+            }
+        }
+        assert!(baus > 150, "baús subterrâneos: {baus}");
+        assert!(cristais > 100, "cristais subterrâneos: {cristais}");
+    }
+
+    #[test]
+    fn cavernas_nao_invadem_spawn_nem_o_inferno() {
+        let w = World::generate(777);
+        let (sx, sy) = w.spawn_tile;
+        let W = w.w;
+        // spawn seguro e nivelado
+        for dx in -3i32..=3 {
+            let x = (sx as i32 + dx) as usize;
+            for dy in 1..=3 {
+                assert!(
+                    passavel(w.tiles[(sy - dy) * W + x]),
+                    "spawn bloqueado em ({x},{})",
+                    sy - dy
+                );
+            }
+            assert!(tile_def(w.tiles[(sy + 1) * W + x]).solid);
+        }
+        // o Inferno continua selado: sem ar escavado nas camadas de cinza
+        // logo abaixo do teto de pedra (y >= HELL_Y)
+        let mut ar_no_inferno = 0usize;
+        for y in HELL_Y..w.h {
+            for x in 0..W {
+                if w.tiles[y * W + x] == AIR {
+                    ar_no_inferno += 1;
+                }
+            }
+        }
+        let total_inf = (w.h - HELL_Y) * W;
+        let razao_inf = ar_no_inferno as f32 / total_inf as f32;
+        assert!(
+            (0.25..0.85).contains(&razao_inf),
+            "proporção de ar no Inferno fora do esperado: {razao_inf:.3}"
+        );
+        // o Inferno mantém seu relevo próprio (cinza, lava, torres)
+        let cinza = w.tiles[HELL_Y * W..].iter().filter(|&&t| t == ASH).count();
+        let lava = w.tiles[HELL_Y * W..].iter().filter(|&&t| t == LAVA).count();
+        let tijolos = w.tiles[HELL_Y * W..].iter().filter(|&&t| t == OBSIDIAN_BRICKS).count();
+        assert!(cinza > 500 && lava > 100 && tijolos > 50, "inferno alterado: cinza {cinza}, lava {lava}, tijolos {tijolos}");
+        // o chão imediatamente sob o spawn continua sólido (sem poço que
+        // derrube o jogador ao nascer)
+        for dx in -3i32..=3 {
+            let x = (sx as i32 + dx) as usize;
+            for dy in 1..=6 {
+                assert!(
+                    tile_def(w.tiles[(sy + dy) * W + x]).solid,
+                    "chão do spawn com buraco em ({x},{})",
+                    sy + dy
+                );
+            }
+        }
+    }
 }
-
-

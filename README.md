@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.13** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.14** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,13 +12,14 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.3.13
+## O jogo — Mortalha 0.3.14
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
 Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel art, com mundo gerado por semente. Você já pode:
 
 - **Explorar um mundo gigante**: 6000 x 480 blocos (6x mais largo que antes), com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios). Mundos salvos das versões anteriores (1000 x 480) são encaixados automaticamente no centro do mapa maior, com jogador, baús e NPCs deslocados junto.
+- **Cavernas orgânicas em três escalas (0.3.14)**: o subsolo foi reformulado por completo: **micro** (rugosidade fina nas paredes), **média** (túneis sinuosos, ramificações, corredores, poços e bolsões) e **macro** (grandes salões e sistemas subterrâneos) geram formas arredondadas e irregulares, sem salas retangulares nem escadas artificiais. Há entradas naturais na superfície, variação por profundidade e bioma (deserto mais aberto, neve mais fechada), conectividade garantida entre os sistemas e preservação de áreas sólidas para minerar e construir. Minérios, água, baús e cristais continuam distribuídos pelo novo relevo, e a câmara do Altar das Raízes integra as aberturas naturais sem bloquear o piso.
 - **Blocos pequenos, no estilo Terraria**: o personagem tem cerca de 1,2 x 2,6 blocos de altura, então a tela mostra uns 51 x 32 blocos e as construções, cavernas e árvores ficam na proporção do Terraria.
 - **Personagem de perfil (estilo Terraria)**: o herói é um esqueleto encapuzado visto **de lado**, virado para a direita (e espelhado para a esquerda), com capuz roxo, rosto de osso, olho vermelho e capa que balança. São **12 quadros animados**: parado (com piscada), andando em 4 quadros (pernas e braços alternando, com balanço do corpo), pulando, caindo, atacando com espada (2 quadros) e minerando com picareta (2 quadros) — o braço acompanha a ferramenta.
 - **Botão de Skins**: no menu principal e na pausa, o botão **Skins** abre a tela de escolha de aparência do personagem. O jogo vem com o **Esqueleto Encapuzado** e aceita skins novas: digite o caminho de um `.zip` de export de personagem (com `Idle/rotations/east.png`), de um `.png` único com fundo transparente virado para a direita (ou de uma pasta), ou arraste e solte o arquivo na janela; também tem o botão **Abrir pasta de skins**. Skins de imagem única ganham animação procedural (balanço ao andar, inclinação ao pular/cair, impulso ao atacar e ao minerar) e, se quiser, uma corrida própria com `.gif` (ex.: `Idle_v3_full_sprinting_east.gif`; arquivos com `west` no nome são espelhados).
@@ -59,6 +60,14 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 | Tela de Skins |
 | --- |
 | ![Skins](docs/screenshots/jogo-skins.png) |
+
+### Cavernas: antes e depois (semente 2024)
+
+Mesma semente e mesma área perto do spawn: o gerador antigo (0.3.13) fazia uma rede uniforme de bolhas e túneis finos; o novo (0.3.14) combina salões macro, túneis curvos com ramificações e micro irregularidade nas paredes, mantendo grandes maciços de pedra para mineração.
+
+![Cavernas: antes e depois](docs/screenshots/cavernas-antes-depois-2024.png)
+
+![Cavernas: mapa completo antes e depois](docs/screenshots/cavernas-mapa-completo-antes-depois-2024.png)
 
 ### Controles
 
@@ -222,7 +231,7 @@ Testes do jogo:
 
 ```bash
 cd game
-cargo test                   # 19 testes: dados, mundo, inventário, jogo, save, sprites
+cargo test                   # 59 testes: dados, mundo, inventário, jogo, save, sprites
 cargo build --release        # binário em target/release/mortalha
 ```
 

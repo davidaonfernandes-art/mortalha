@@ -3227,6 +3227,13 @@ mod tests {
         let mut g = new_game(4242);
         let (x0, fy) = (60usize, 200usize);
         carve_floor(&mut g, x0, 30, fy);
+        // espaço livre extra acima do corredor para o pulo de teste não
+        // esbarrar em rocha gerada pelo mundo
+        for x in x0..x0 + 30 {
+            for y in fy - 12..fy {
+                g.world.set(x, y, AIR);
+            }
+        }
         // bancada e baú no piso do corredor
         let (wx, cx_chest) = (x0 + 8, x0 + 10);
         g.world.set(wx, fy - 1, WORKBENCH);

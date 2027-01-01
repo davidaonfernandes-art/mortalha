@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "mortalha"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "eframe",
  "flate2",
