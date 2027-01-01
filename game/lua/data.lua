@@ -55,7 +55,7 @@ data.items = {
   { id = "copper_coin", name = "Moeda de Cobre", kind = "material", desc = "Moeda comum." },
   { id = "silver_coin", name = "Moeda de Prata", kind = "material", desc = "Vale 100 de cobre." },
   { id = "gold_coin", name = "Moeda de Ouro", kind = "material", desc = "Vale 100 de prata." },
-  { id = "ancient_seed", name = "Semente Antiga", kind = "material", desc = "Encontrada em baús das cavernas. Use no Altar das Raízes para despertar O Arauto das Raízes." },
+  { id = "ancient_seed", name = "Semente Antiga", kind = "material", desc = "Encontrada no baú da câmara do Altar das Raízes e em baús das cavernas. Use no Altar das Raízes para despertar O Arauto das Raízes." },
   { id = "root_core", name = "Núcleo de Raiz", kind = "material", desc = "Pulsa com a energia do Arauto. Material raro do primeiro chefe." },
   { id = "root_essence", name = "Essência de Raiz", kind = "material", desc = "Seiva brilhante do Arauto. Serve para forjar a Lâmina das Raízes." },
 

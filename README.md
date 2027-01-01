@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.11** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.12** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.3.11
+## O jogo — Mortalha 0.3.12
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
@@ -30,6 +30,7 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 - **Mineração e construção** bloco a bloco, com tochas que iluminam na hora (a luz é recalculada assim que um bloco ou tocha muda) e um sistema de luz por tiles (céu, tochas e lava).
 - **Água e árvores consertadas**: a geração de lagos em cavernas não deixa mais água flutuando; ao carregar mundos antigos, água sem apoio é removida em qualquer profundidade, lacunas no tronco das árvores são fechadas e restos de árvore flutuando são limpos. Cortar a base de uma árvore com tronco "quebrado" derruba tudo.
 - **Primeiro chefe: O Arauto das Raízes**: uma criatura grande, mas não gigantesca, feita de raízes retorcidas, com **um olho vermelho no centro da cabeça**, pequenos **espinhos dourados** e a parte de baixo enterrada no chão. Explore a floresta perto do spawn até encontrar uma **árvore morta com raízes enormes**; desça pelo tronco oco até a câmara subterrânea e ache o **Altar das Raízes**. Junte uma **Semente Antiga** (aparece em baús das cavernas e num baú da própria câmara) e pressione **E** no altar para despertá-lo. Ataques: **Raízes** irrompem do chão (com aviso antes), **Investida** avança na horizontal e o deixa atordoado se bater na parede, **Sementes** disparam em arco e **Fúria** deixa tudo mais rápido, forte e numeroso com pouca vida. A luta acontece no mundo real, sem arena fechada: dá para construir plataformas, tochas e abrigos de madeira antes de invocá-lo. Recompensas: **Madeira Corrompida** (bloco), **Núcleo de Raiz**, **Essência de Raiz**, o acessório **Coração de Raiz** (clique esquerdo para equipar: +1 bloco de alcance e +12% de velocidade) e a receita da **Lâmina das Raízes** na bancada (6 Madeira Corrompida + 2 Essência de Raiz + 1 Núcleo de Raiz). Por enquanto o chefe é opcional; no futuro será necessário para avançar na progressão.
+- **Semente Antiga garantida em mundos antigos**: ao carregar um mundo de versão antiga sem a estrutura do Arauto das Raízes, o altar é construído perto do spawn com um baú ao lado contendo a **Semente Antiga**; se a semente sumir antes de derrotar o chefe, ela é reposta nesse baú ao carregar o mundo. A posição do terreno e dos biomas é recalculada a partir do mapa salvo para o altar aparecer no lugar certo. Uma dica no carregamento indica onde está a semente.
 - **Invocador craftável depois de vencer o chefe**: depois de derrotar **O Arauto das Raízes** pela primeira vez, a receita da **Semente Antiga** é liberada na **bancada de trabalho**: **4 Madeira Corrompida + 1 Essência de Raiz + 2 Cogumelos → 1 Semente Antiga**. Antes disso a receita aparece bloqueada na lista de criação ("Derrote O Arauto das Raízes") e não gasta materiais. Assim dá para invocar o chefe de novo quantas vezes quiser.
 - **Armaduras e espaços para equipar**: o inventário ganhou uma área de **Equipamento** com **Capacete**, **Peitoral**, **Grevas** e **dois espaços de Acessório**. Há três conjuntos de armadura: **Cobre** (bancada, defesa 1/2/1), **Ferro** (bigorna, defesa 2/4/2) e **Ouro** (bigorna, defesa 3/5/3); a defesa total reduz o dano recebido (mínimo 1). Para vestir, arraste/clique no item e depois no espaço certo ou use **Shift+clique** no inventário; clique no espaço equipado para retirar (botão direito devolve direto para a mochila). O **Coração de Raiz** e outros acessórios vão nos dois espaços de acessório — equipado, o Coração de Raiz dá +1 bloco de alcance e +12% de velocidade.
 - **Vidro e Espelho Mágico**: na fornalha, **2 Areia → 2 Vidro**; o vidro é um bloco decorativo colocável e também serve para forjar o **Espelho Mágico** na bancada: **4 Vidro + 3 Minério de Ferro + 2 Minério de Ouro**. Selecione o espelho e clique com o botão esquerdo para teleportar na hora ao ponto de spawn (o espelho não é consumido).
@@ -72,7 +73,7 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 | Salvar rapidamente | `F5` |
 | Pausar / fechar janela | `Esc` |
 
-O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido) e as skins importadas ficam na pasta `skins/` ao lado do save. Saves da 0.1.x (formato antigo, anterior à 0.2.0) são guardados como `world-antigo.json.gz`; os mundos 1000 x 480 das versões 0.2.x–0.3.7 são carregados normalmente e ampliados para o centro do novo mundo de 6000 x 480. Saves anteriores à 0.3.9 ganham automaticamente a estrutura do Arauto das Raízes ao carregar; o acessório único equipado em saves antigos passa para o primeiro espaço de acessório.
+O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido) e as skins importadas ficam na pasta `skins/` ao lado do save. Saves da 0.1.x (formato antigo, anterior à 0.2.0) são guardados como `world-antigo.json.gz`; os mundos 1000 x 480 das versões 0.2.x–0.3.7 são carregados normalmente e ampliados para o centro do novo mundo de 6000 x 480. Saves anteriores à 0.3.9 ganham automaticamente a estrutura do Arauto das Raízes ao carregar (e mundos antigos sem a Semente Antiga recebem uma no baú ao lado do altar, com aviso ao carregar); o acessório único equipado em saves antigos passa para o primeiro espaço de acessório.
 
 ```bash
 mortalha                    # abre o jogo pela interface do launcher
@@ -244,7 +245,7 @@ Pré-requisito: um token do GitHub com permissão **Contents: Read and write** n
 tools/publish.sh check                         # confere repo, versão e token
 tools/build_windows.sh                         # (opcional) compila jogo + launcher para Windows
 tools/publish.sh launcher                      # publica launcher-v<versão> (Linux e, se houver, Windows)
-tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.11" --notes notas.md
+tools/publish.sh game <pasta-linux> <versão> --windows dist/windows-stage --title "Mortalha 0.3.12" --notes notas.md
 ```
 
 O comando `game` compila o launcher (Linux), empacota `<pasta-linux>` (que precisa conter `mortalha`), e com `--windows` empacota também `dist/windows-stage` (que precisa conter `mortalha.exe`, gerado por `tools/build_windows.sh`) em `mortalha-windows-x64.zip`. O `manifest.json` sai com os hashes das duas plataformas e a release `v<versão>` recebe os dois pacotes e os dois launchers. Para lançar uma atualização, basta aumentar a versão — quem já tem o launcher (em qualquer sistema) recebe o aviso e instala com um clique.

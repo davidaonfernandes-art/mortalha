@@ -1807,7 +1807,7 @@ impl Game {
                 self.inv.remove("ancient_seed", 1);
                 self.summon_boss(tx, ty);
             } else {
-                self.toast("O altar está dormente. Traga uma Semente Antiga das cavernas para despertá-lo.");
+                self.toast("O altar está dormente. Pegue uma Semente Antiga no baú da câmara do altar (ou em baús das cavernas) para despertá-lo.");
             }
             return None;
         }

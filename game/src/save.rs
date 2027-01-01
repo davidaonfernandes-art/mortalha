@@ -4,8 +4,8 @@
 use crate::game::{Equipment, Game, Npc, Player, Stats, EQUIP_SLOTS};
 use crate::inventory::{Inventory, Stack};
 use crate::world::{
-    rle_decode, rle_encode, tile_def, Chest, AIR, LEAVES, LEGACY_WORLD_H, LEGACY_WORLD_W, TILE,
-    TRUNK, WATER,
+    rle_decode, rle_encode, tile_def, Chest, AIR, ALTAR, CHEST, LEAVES, LEGACY_WORLD_H,
+    LEGACY_WORLD_W, TILE, TRUNK, WATER,
 };
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -392,6 +392,91 @@ fn cleanup_loaded_tiles(tiles: &mut [u8], w: usize, h: usize) {
     }
 }
 
+/// Garante uma Semente Antiga acessível para quem ainda não venceu o chefe:
+/// se o jogador não carrega uma e não há nenhuma em baús perto do altar,
+/// coloca no baú da estrutura (ou cria um ao lado do altar). Devolve true se
+/// precisou repor/criar.
+fn ensure_ancient_seed_near_altar(g: &mut Game) -> bool {
+    if g.stats.bosses_killed > 0 || g.inv.count("ancient_seed") > 0 {
+        return false;
+    }
+    let Some((ax, ay)) = g.world.altar_tile else { return false };
+    let (w, h) = (g.world.w, g.world.h);
+    let near = |x: i32, y: i32| (x - ax as i32).abs() <= 80 && (y - ay as i32).abs() <= 80;
+    let has_near_seed = g.world.chests.iter().any(|(&(cx, cy), c)| {
+        near(cx, cy) && c.items.iter().any(|it| it.item == "ancient_seed" && it.count > 0)
+    });
+    if has_near_seed {
+        return false;
+    }
+    // 1) baú já existente perto do altar (preferindo a mesma altura do piso)
+    let mut target: Option<(i32, i32)> = None;
+    'procura: for d in 1..=40i32 {
+        for sign in [-1i32, 1] {
+            let x = ax as i32 + sign * d;
+            let y = ay as i32;
+            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+                continue;
+            }
+            if g.world.tiles[y as usize * w + x as usize] == CHEST {
+                target = Some((x, y));
+                break 'procura;
+            }
+        }
+    }
+    if let Some((x, y)) = target {
+        let chest = g
+            .world
+            .chests
+            .entry((x, y))
+            .or_insert_with(|| Chest { items: Vec::new() });
+        if let Some(st) = chest.items.iter_mut().find(|it| it.item == "ancient_seed") {
+            st.count = st.count.max(1);
+        } else {
+            chest.items.insert(0, Stack::new("ancient_seed", 1));
+        }
+        return true;
+    }
+    // 2) nenhum baú por perto: cria um em local livre com chão sólido ao lado do altar
+    'cria: for d in 4..=30i32 {
+        for sign in [-1i32, 1] {
+            let x = ax as i32 + sign * d;
+            if x <= 0 || x >= w as i32 - 1 {
+                continue;
+            }
+            let x = x as usize;
+            for y in [ay, ay.saturating_sub(1), ay.saturating_add(1)] {
+                if y + 1 >= h {
+                    continue;
+                }
+                let idx = y * w + x;
+                if g.world.tiles[idx] != AIR {
+                    continue;
+                }
+                let below = g.world.tiles[(y + 1) * w + x];
+                if !tile_def(below).solid {
+                    continue;
+                }
+                g.world.tiles[idx] = CHEST;
+                g.world.chests.insert(
+                    (x as i32, y as i32),
+                    Chest {
+                        items: vec![
+                            Stack::new("ancient_seed", 1),
+                            Stack::new("torch", 6),
+                            Stack::new("healing_potion", 1),
+                            Stack::new("corrupted_wood", 2),
+                        ],
+                    },
+                );
+                g.world.light_dirty = true;
+                break 'cria;
+            }
+        }
+    }
+    true
+}
+
 pub fn load_game(dir: &Path) -> Result<Option<Game>, String> {
     Ok(load_world(dir, 1)?.map(|(g, _)| g))
 }
@@ -459,14 +544,17 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
             g.world.chests.insert((x, y), Chest { items: c.items });
         }
     }
+    // Metadados de superfície/bioma precisam refletir os tiles carregados
+    // (especialmente em saves antigos, cuja altura do terreno pode ser outra).
+    g.world.refresh_loaded_terrain();
     // Saves anteriores ao chefe não têm o Altar das Raízes: constrói a estrutura
     // no mundo carregado (determinística pela semente) para ninguém ficar sem ele.
+    let mut structure_created = false;
     if !g.world.find_altar_in_tiles() {
         g.world.build_root_altar();
-        g.world.find_altar_in_tiles();
+        structure_created = g.world.find_altar_in_tiles();
     }
     g.world.light_dirty = true;
-    g.world.recompute_light();
 
     let p = data.player;
     g.player.x = (p.x + legacy_x_tiles as f32 * TILE).clamp(0.0, g.world.w as f32 * TILE - crate::game::PW);
@@ -517,6 +605,9 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     }
     g.selected = data.selected.min(crate::inventory::HOTBAR - 1);
     g.stats = data.stats;
+    // Mundo antigo (ou Semente Antiga perdida antes de vencer o chefe): garante
+    // uma semente no baú ao lado do Altar das Raízes.
+    let seed_added = ensure_ancient_seed_near_altar(&mut g);
 
     if !data.npcs.is_empty() {
         g.npcs = data
@@ -546,6 +637,14 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     g.particles.clear();
     g.texts.clear();
     g.toasts.clear();
+    if structure_created {
+        g.toast("O Altar das Raízes e a Árvore Morta surgiram perto do spawn: pegue a Semente Antiga no baú da câmara do altar.");
+    } else if seed_added {
+        g.toast("Uma Semente Antiga foi deixada no baú ao lado do Altar das Raízes, perto do spawn.");
+    } else if g.stats.bosses_killed == 0 && g.inv.count("ancient_seed") == 0 {
+        g.toast("Dica: a Semente Antiga fica no baú da câmara do Altar das Raízes, sob a Árvore Morta perto do spawn.");
+    }
+    g.world.recompute_light();
     g.spawn_timer = 4.0;
     Ok(Some((g, data.name)))
 }
@@ -906,5 +1005,115 @@ mod tests {
         assert_eq!(chest.items[0].count, 2);
         // e o mundo continua maior que a área antiga nos dois lados
         assert!(off > 1000 && off + LEGACY_WORLD_W < g2.world.w - 1000);
+        // mesmo com o miolo antigo sem altar, o carregamento garante o altar e a semente
+        let (ax, ay) = g2.world.altar_tile.expect("mundo antigo ganha Altar das Raízes");
+        assert_eq!(g2.world.get(ax, ay), ALTAR);
+        let seed_near = g2.world.chests.iter().any(|(&(cx, cy), c)| {
+            (cx - ax as i32).abs() <= 80
+                && (cy - ay as i32).abs() <= 80
+                && c.items.iter().any(|it| it.item == "ancient_seed" && it.count >= 1)
+        });
+        assert!(seed_near, "mundo antigo ganha baú com Semente Antiga perto do altar");
+    }
+
+    #[test]
+    fn mundo_antigo_sem_altar_e_sem_semente_ganha_os_dois() {
+        use crate::world::{ALTAR, DEAD_WOOD, ROOT};
+        let dir = tempfile::tempdir().unwrap();
+        let g = Game::new(777);
+        let off = (g.world.w - LEGACY_WORLD_W) / 2;
+        // simula um mundo pequeno bem antigo (0.3.8): miolo sem altar/raízes e sem baús de semente
+        let mut old_tiles = Vec::with_capacity(LEGACY_WORLD_W * LEGACY_WORLD_H);
+        for y in 0..LEGACY_WORLD_H {
+            let start = y * g.world.w + off;
+            for x in 0..LEGACY_WORLD_W {
+                let mut t = g.world.tiles[start + x];
+                if t == ALTAR || t == ROOT || t == DEAD_WOOD || t == CHEST {
+                    t = if t == DEAD_WOOD { crate::world::STONE } else { AIR };
+                }
+                old_tiles.push(t);
+            }
+        }
+        let data = SaveData {
+            version: SAVE_VERSION,
+            name: Some("antigo".into()),
+            seed: 777,
+            tiles_rle: rle_encode(&old_tiles),
+            time: 30.0,
+            day: 3,
+            player: PlayerSave {
+                x: 520.0 * TILE,
+                y: 120.0 * TILE,
+                hp: 100.0,
+                max_hp: 100,
+                facing: 1,
+                accessory: None,
+                equipment: Equipment::default(),
+            },
+            inv: Inventory::default(),
+            selected: 0,
+            stats: Stats::default(),
+            npcs: vec![],
+            chests: vec![ChestSave { x: 100, y: 300, items: vec![Stack::new("torch", 3)] }],
+        };
+        let json = serde_json::to_vec(&data).unwrap();
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&json).unwrap();
+        std::fs::write(save_file(dir.path()), enc.finish().unwrap()).unwrap();
+
+        let mut g2 = load_game(dir.path()).unwrap().expect("save antigo carregado");
+        let (ax, ay) = g2.world.altar_tile.expect("altar construído no mundo antigo");
+        assert_eq!(g2.world.get(ax, ay), ALTAR);
+        let seed_chest = g2
+            .world
+            .chests
+            .iter()
+            .find(|(&(cx, cy), c)| {
+                (cx - ax as i32).abs() <= 40
+                    && (cy - ay as i32).abs() <= 40
+                    && c.items.iter().any(|it| it.item == "ancient_seed" && it.count >= 1)
+            })
+            .expect("baú com semente ao lado do altar");
+        assert!(g2.world.chests.contains_key(seed_chest.0));
+        assert!(g2.toasts.iter().any(|t| t.text.contains("Semente Antiga")));
+        // e dá para invocar o chefe de fato com a semente do baú
+        g2.player.x = ax as f32 * TILE;
+        g2.player.y = ay as f32 * TILE - crate::game::PH - 1.0;
+        g2.inv.add(&g2.data, "ancient_seed", 1);
+        let _ = g2.interact();
+        assert!(g2.boss.is_some(), "chefe invocado com a semente");
+    }
+
+    #[test]
+    fn semente_perdida_antes_do_chefe_e_reposta_ao_carregar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(4242);
+        // remove todas as sementes dos baús e do inventário
+        for c in g.world.chests.values_mut() {
+            c.items.retain(|it| it.item != "ancient_seed");
+        }
+        g.inv.slots = vec![None; crate::inventory::SLOTS];
+        save_game(dir.path(), &g).unwrap();
+        let loaded = load_game(dir.path()).unwrap().expect("mundo carregado");
+        let (ax, ay) = loaded.world.altar_tile.expect("altar");
+        let near_seed = loaded.world.chests.iter().any(|(&(cx, cy), c)| {
+            (cx - ax as i32).abs() <= 80
+                && (cy - ay as i32).abs() <= 80
+                && c.items.iter().any(|it| it.item == "ancient_seed" && it.count >= 1)
+        });
+        assert!(near_seed, "semente reposta perto do altar");
+        assert!(loaded.toasts.iter().any(|t| t.text.contains("Semente Antiga")));
+
+        // depois de vencer o chefe não precisa mais repor (receita liberada)
+        let mut g2 = loaded;
+        for c in g2.world.chests.values_mut() {
+            c.items.retain(|it| it.item != "ancient_seed");
+        }
+        g2.inv.slots = vec![None; crate::inventory::SLOTS];
+        g2.stats.bosses_killed = 1;
+        save_game(dir.path(), &g2).unwrap();
+        let loaded2 = load_game(dir.path()).unwrap().expect("mundo carregado 2");
+        let any_seed_chest = loaded2.world.chests.values().any(|c| c.items.iter().any(|it| it.item == "ancient_seed"));
+        assert!(!any_seed_chest, "com chefe derrotado não repõe semente");
     }
 }

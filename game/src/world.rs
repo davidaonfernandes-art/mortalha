@@ -1067,6 +1067,21 @@ impl World {
                 break 'busca;
             }
         }
+        // Fallback para mundos antigos/terrenos atípicos: se nenhuma coluna
+        // atendeu aos critérios estéticos, escolhe uma coluna válida perto do
+        // spawn assim mesmo (a câmara é escavada, então sempre funciona).
+        if bx_opt.is_none() {
+            let first = if self.seed & 1 == 0 { 1i32 } else { -1i32 };
+            'fallback: for d in 16..400i32 {
+                for sign in [first, -first] {
+                    let cand = sx as i32 + sign * d;
+                    if cand >= 24 && cand < w as i32 - 24 {
+                        bx_opt = Some(cand as usize);
+                        break 'fallback;
+                    }
+                }
+            }
+        }
         let Some(bx) = bx_opt else { return };
         let sy = self.surface_at[bx];
         let half = 20usize; // meia largura da câmara (41 blocos)
@@ -1266,6 +1281,35 @@ impl World {
             }
         }
         false
+    }
+
+    /// Recalcula `surface_at` e `biome_at` a partir dos blocos realmente
+    /// carregados (saves antigos podem ter a superfície em outra altura) e
+    /// ajusta o ponto de spawn para a superfície real, sem alterar blocos.
+    pub fn refresh_loaded_terrain(&mut self) {
+        let (w, h) = (self.w, self.h);
+        for x in 0..w {
+            let mut top = h.saturating_sub(1);
+            for y in 0..h {
+                let t = self.tiles[y * w + x];
+                // só terreno natural conta como superfície (ignora construções)
+                if matches!(t, GRASS | SAND | SNOW | DIRT | SANDSTONE | STONE | ASH | HELLSTONE) {
+                    top = y;
+                    break;
+                }
+            }
+            self.surface_at[x] = top;
+            let t = self.tiles[top * w + x];
+            self.biome_at[x] = match t {
+                SAND | SANDSTONE => Biome::Desert,
+                SNOW => Biome::Snow,
+                _ => Biome::Forest,
+            };
+        }
+        let sx = ((self.spawn_x / TILE).floor() as i32).clamp(0, w as i32 - 1) as usize;
+        let sy = self.surface_at[sx];
+        self.spawn_tile = (sx, sy);
+        self.spawn_y = sy as f32 * TILE;
     }
 
     fn finish_spawn(&mut self) {
@@ -1552,6 +1596,17 @@ mod tests {
             })
             .count();
         assert!(underground_air > a.w / 3, "colunas com cavernas: {underground_air}");
+    }
+
+    #[test]
+    fn altar_existe_em_muitos_seeds() {
+        for seed in 1..=40u64 {
+            let w = World::generate(seed);
+            let (ax, ay) = w.altar_tile.unwrap_or_else(|| panic!("seed {seed}: sem altar"));
+            assert_eq!(w.get(ax, ay), ALTAR, "seed {seed}");
+            let has_chest = w.chests.values().any(|c| c.items.iter().any(|s| s.item == "ancient_seed"));
+            assert!(has_chest, "seed {seed}: sem baú com Semente Antiga");
+        }
     }
 
     #[test]
