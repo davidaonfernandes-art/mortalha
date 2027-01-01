@@ -63,6 +63,10 @@ struct SaveData {
     stats: Stats,
     npcs: Vec<NpcSave>,
     chests: Vec<ChestSave>,
+    /// true depois que os baús de caverna já foram atualizados com a chance de
+    /// Semente Antiga (saves antigos não tinham esse campo).
+    #[serde(default)]
+    seed_retrofit: bool,
 }
 
 pub fn save_dir() -> PathBuf {
@@ -292,6 +296,7 @@ pub fn save_game_slot(dir: &Path, slot: usize, g: &Game, name: Option<&str>) -> 
                 home_x: n.home_x,
             })
             .collect(),
+        seed_retrofit: true,
         chests: g
             .world
             .chests
@@ -396,6 +401,89 @@ fn cleanup_loaded_tiles(tiles: &mut [u8], w: usize, h: usize) {
 /// se o jogador não carrega uma e não há nenhuma em baús perto do altar,
 /// coloca no baú da estrutura (ou cria um ao lado do altar). Devolve true se
 /// precisou repor/criar.
+/// Sorteio determinístico por (seed, x, y) para atualizar saves antigos sem
+/// depender da ordem do HashMap.
+fn chest_roll(seed: u64, x: i32, y: i32) -> u32 {
+    let mut h = seed ^ 0x9E37_79B9_7F4A_7C15;
+    h ^= (x as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = h.rotate_left(27).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= (y as i64 as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    (h >> 32) as u32
+}
+
+/// Saves antigos não tinham Semente Antiga nos baús comuns das cavernas.
+/// Ao carregar um save assim pela primeira vez, sorteia a semente nos baús
+/// subterrâneos existentes (mesma chance de 14% dos mundos novos) e garante
+/// pelo menos um baú de caverna com semente.
+fn retrofit_cave_seeds(w: &mut crate::world::World) -> u32 {
+    let (ww, hh) = (w.w, w.h);
+    let seed = w.seed;
+    let altar = w.altar_tile;
+    let (spx, spy) = (w.spawn_tile.0 as i32, w.spawn_tile.1 as i32);
+    let mut coffers: Vec<(i32, i32)> = w
+        .chests
+        .keys()
+        .copied()
+        .filter(|&(x, y)| {
+            if x < 0 || y < 0 || x as usize >= ww || y as usize >= hh {
+                return false;
+            }
+            let (xu, yu) = (x as usize, y as usize);
+            if w.tiles[yu * ww + xu] != CHEST {
+                return false;
+            }
+            // só baús de caverna (bem abaixo da superfície), fora da estrutura do altar
+            if y < w.surface_at[xu] as i32 + 12 {
+                return false;
+            }
+            if let Some((ax, ay)) = altar {
+                if (x - ax as i32).abs() <= 45 && (y - ay as i32).abs() <= 45 {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    coffers.sort_by_key(|&(x, y)| {
+        let dx = x - spx;
+        let dy = y - spy;
+        (dx * dx + dy * dy, x, y)
+    });
+    let mut added = 0u32;
+    let mut any = false;
+    for &(x, y) in &coffers {
+        let Some(chest) = w.chests.get_mut(&(x, y)) else { continue };
+        if chest.items.iter().any(|it| it.item == "ancient_seed") {
+            any = true;
+            continue;
+        }
+        if chest.items.is_empty() {
+            continue; // baú já esvaziado pelo jogador
+        }
+        if chest_roll(seed, x, y) % 100 < 14 {
+            chest.items.insert(0, Stack::new("ancient_seed", 1));
+            added += 1;
+            any = true;
+        }
+    }
+    if !any {
+        // garante pelo menos um baú de caverna com semente
+        let pick = coffers
+            .iter()
+            .copied()
+            .find(|&(x, y)| w.chests.get(&(x, y)).map(|c| !c.items.is_empty()).unwrap_or(false));
+        if let Some((x, y)) = pick {
+            if let Some(chest) = w.chests.get_mut(&(x, y)) {
+                chest.items.insert(0, Stack::new("ancient_seed", 1));
+                added += 1;
+            }
+        }
+    }
+    added
+}
+
 fn ensure_ancient_seed_near_altar(g: &mut Game) -> bool {
     if g.stats.bosses_killed > 0 || g.inv.count("ancient_seed") > 0 {
         return false;
@@ -608,6 +696,13 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     // Mundo antigo (ou Semente Antiga perdida antes de vencer o chefe): garante
     // uma semente no baú ao lado do Altar das Raízes.
     let seed_added = ensure_ancient_seed_near_altar(&mut g);
+    // Saves anteriores à 0.3.9 não tinham Semente Antiga nos baús comuns das
+    // cavernas: atualiza os baús existentes uma única vez.
+    let cave_seeds_added = if !data.seed_retrofit && g.stats.bosses_killed == 0 {
+        retrofit_cave_seeds(&mut g.world)
+    } else {
+        0
+    };
 
     if !data.npcs.is_empty() {
         g.npcs = data
@@ -639,8 +734,12 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     g.toasts.clear();
     if structure_created {
         g.toast("O Altar das Raízes e a Árvore Morta surgiram perto do spawn: pegue a Semente Antiga no baú da câmara do altar.");
+    } else if seed_added && cave_seeds_added > 0 {
+        g.toast("Baús antigos das cavernas foram atualizados e uma Semente Antiga foi deixada no baú ao lado do Altar das Raízes.");
     } else if seed_added {
         g.toast("Uma Semente Antiga foi deixada no baú ao lado do Altar das Raízes, perto do spawn.");
+    } else if cave_seeds_added > 0 {
+        g.toast("Baús antigos das cavernas foram atualizados: eles agora podem conter Sementes Antigas.");
     } else if g.stats.bosses_killed == 0 && g.inv.count("ancient_seed") == 0 {
         g.toast("Dica: a Semente Antiga fica no baú da câmara do Altar das Raízes, sob a Árvore Morta perto do spawn.");
     }
@@ -982,6 +1081,7 @@ mod tests {
             stats: g.stats.clone(),
             npcs: vec![NpcSave { id: "guide".into(), x: old_npc_x, y: 120.0 * TILE, home_x: old_npc_x }],
             chests: vec![ChestSave { x: 100, y: 300, items: vec![Stack::new("glass", 2)] }],
+            seed_retrofit: false,
         };
         let json = serde_json::to_vec(&data).unwrap();
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
@@ -1055,6 +1155,7 @@ mod tests {
             stats: Stats::default(),
             npcs: vec![],
             chests: vec![ChestSave { x: 100, y: 300, items: vec![Stack::new("torch", 3)] }],
+            seed_retrofit: false,
         };
         let json = serde_json::to_vec(&data).unwrap();
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
@@ -1115,5 +1216,67 @@ mod tests {
         let loaded2 = load_game(dir.path()).unwrap().expect("mundo carregado 2");
         let any_seed_chest = loaded2.world.chests.values().any(|c| c.items.iter().any(|it| it.item == "ancient_seed"));
         assert!(!any_seed_chest, "com chefe derrotado não repõe semente");
+    }
+
+    #[test]
+    fn save_antigo_ganha_semente_nos_baus_comuns_das_cavernas() {
+        use crate::world::CHEST;
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(3131);
+        // simula um save anterior à 0.3.9: nenhum baú tem Semente Antiga
+        for c in g.world.chests.values_mut() {
+            c.items.retain(|it| it.item != "ancient_seed");
+        }
+        g.inv.slots = vec![None; crate::inventory::SLOTS];
+        save_game(dir.path(), &g).unwrap();
+        // remove o campo novo para o save parecer antigo
+        let path = save_file(dir.path());
+        let mut raw = String::new();
+        {
+            let bytes = std::fs::read(&path).unwrap();
+            let mut dec = GzDecoder::new(&bytes[..]);
+            dec.read_to_string(&mut raw).unwrap();
+        }
+        let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        v.as_object_mut().unwrap().remove("seed_retrofit");
+        let json = serde_json::to_vec(&v).unwrap();
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&json).unwrap();
+        std::fs::write(&path, enc.finish().unwrap()).unwrap();
+
+        let loaded = load_game(dir.path()).unwrap().expect("save antigo carregado");
+        let (ax, ay) = loaded.world.altar_tile.expect("altar");
+        let mut cave_with_seed = 0;
+        for (&(x, y), c) in &loaded.world.chests {
+            let (xu, yu) = (x as usize, y as usize);
+            let is_cave = loaded.world.tiles[yu * loaded.world.w + xu] == CHEST
+                && y >= loaded.world.surface_at[xu] as i32 + 12
+                && !((x - ax as i32).abs() <= 45 && (y - ay as i32).abs() <= 45);
+            if is_cave && c.items.iter().any(|it| it.item == "ancient_seed" && it.count >= 1) {
+                cave_with_seed += 1;
+            }
+        }
+        assert!(cave_with_seed >= 1, "pelo menos um baú de caverna ganha Semente Antiga");
+        assert!(
+            !loaded.toasts.is_empty(),
+            "avisa que os baús antigos foram atualizados"
+        );
+        assert!(loaded.toasts.iter().any(|t| t.text.contains("Semente Antiga")));
+        // ao salvar de novo, o campo fica marcado e não sorteia outra vez
+        let count_before = cave_with_seed;
+        save_game(dir.path(), &loaded).unwrap();
+        let loaded2 = load_game(dir.path()).unwrap().expect("save atualizado");
+        let (ax2, ay2) = loaded2.world.altar_tile.expect("altar");
+        let mut cave_after = 0;
+        for (&(x, y), c) in &loaded2.world.chests {
+            let (xu, yu) = (x as usize, y as usize);
+            let is_cave = loaded2.world.tiles[yu * loaded2.world.w + xu] == CHEST
+                && y >= loaded2.world.surface_at[xu] as i32 + 12
+                && !((x - ax2 as i32).abs() <= 45 && (y - ay2 as i32).abs() <= 45);
+            if is_cave && c.items.iter().any(|it| it.item == "ancient_seed" && it.count >= 1) {
+                cave_after += 1;
+            }
+        }
+        assert_eq!(cave_after, count_before, "não repete o sorteio depois de atualizar");
     }
 }

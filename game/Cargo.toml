@@ -1,6 +1,6 @@
 [package]
 name = "mortalha"
-version = "0.3.12"
+version = "0.3.13"
 edition = "2021"
 description = "Mortalha — jogo de aventura e sobrevivência 2D em pixel art (Rust + Lua)"
 license = "MIT"
