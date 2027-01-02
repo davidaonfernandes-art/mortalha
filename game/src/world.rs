@@ -57,6 +57,22 @@ pub const ROOT: u8 = 30;
 pub const ALTAR: u8 = 31;
 pub const NB_TILES: u8 = 32;
 
+/// Unidades de água em um tile cheio (0..=WATER_MAX). A quantidade é um
+/// inteiro para a simulação conservar a água exatamente.
+pub const WATER_MAX: u8 = 255;
+/// Quantidade mínima para o jogador ser considerado dentro da água (nadar).
+pub const WATER_WET_MIN: u8 = 80;
+/// Passo fixo da simulação de líquidos (segundos).
+const LIQUID_TICK: f32 = 1.0 / 30.0;
+/// Máximo de unidades transferidas para baixo por passo (meio tile cheio).
+const LIQUID_FLOW_DOWN: u8 = 128;
+/// Máximo de unidades transferidas lateralmente por passo.
+const LIQUID_FLOW_SIDE: u8 = 64;
+/// Células processadas por passo (orçamento para não travar em reservatórios).
+const LIQUID_BUDGET: usize = 4096;
+/// Raio (em tiles) ao redor do jogador em que a água é ativada.
+pub const LIQUID_ACTIVATE_RADIUS: i32 = 44;
+
 pub struct TileDef {
     pub name: &'static str,
     pub solid: bool,
@@ -451,6 +467,17 @@ pub struct World {
     pub surface_at: Vec<usize>,
     /// Posição (tile x, y) do Altar das Raízes, se a estrutura existir no mundo.
     pub altar_tile: Option<(usize, usize)>,
+    /// Quantidade de água por tile (0..=WATER_MAX). Um tile com água tem
+    /// `tiles[i] == WATER` e `water[i] > 0`.
+    pub water: Vec<u8>,
+    /// Marca os tiles com escoamento vertical no último passo (renderização
+    /// de quedas d'água). Não é salvo.
+    pub water_flow: Vec<bool>,
+    /// Fila de células ativas da simulação de líquidos.
+    water_queue: std::collections::VecDeque<usize>,
+    water_queued: Vec<bool>,
+    water_accum: f32,
+    water_scan_t: f32,
 }
 
 impl World {
@@ -476,6 +503,12 @@ impl World {
             biome_at: vec![Biome::Forest; w],
             surface_at: vec![110; w],
             altar_tile: None,
+            water: vec![0; w * h],
+            water_flow: vec![false; w * h],
+            water_queue: std::collections::VecDeque::new(),
+            water_queued: vec![false; w * h],
+            water_accum: 0.0,
+            water_scan_t: 0.0,
         };
         world.build_terrain(&mut rng);
         world.carve_caves(&mut rng);
@@ -487,6 +520,12 @@ impl World {
         world.place_trees(&mut rng);
         world.finish_spawn();
         world.build_root_altar();
+        world.init_liquids_after_generation();
+        world.activate_liquids_near(
+            world.spawn_tile.0 as i32,
+            world.spawn_tile.1 as i32,
+            LIQUID_ACTIVATE_RADIUS,
+        );
         world.recompute_light();
         world
     }
@@ -536,8 +575,18 @@ impl World {
 
     pub fn set(&mut self, x: usize, y: usize, id: u8) {
         if x < self.w && y < self.h {
-            self.tiles[y * self.w + x] = id;
+            let i = y * self.w + x;
+            self.tiles[i] = id;
+            // Qualquer alteração externa (minerar, construir, tocha, etc.)
+            // atualiza a camada de água e acorda a simulação ao redor.
+            if id == WATER {
+                self.water[i] = WATER_MAX;
+            } else {
+                self.water[i] = 0;
+            }
+            self.water_flow[i] = false;
             self.light_dirty = true;
+            self.wake_liquid_around(x, y);
         }
     }
 
@@ -2563,6 +2612,337 @@ impl World {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Simulação de líquidos (água por quantidade)
+// ─────────────────────────────────────────────────────────────────────────────
+
+impl World {
+    pub fn water_level(&self, x: usize, y: usize) -> u8 {
+        if x >= self.w || y >= self.h {
+            return 0;
+        }
+        let i = y * self.w + x;
+        if self.tiles[i] == WATER {
+            self.water[i].min(WATER_MAX)
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub fn water_level_i(&self, x: i32, y: i32) -> u8 {
+        if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
+            return 0;
+        }
+        self.water_level(x as usize, y as usize)
+    }
+
+    /// O jogador está dentro de água funda o bastante para nadar?
+    pub fn is_deep_water_at(&self, x: i32, y: i32) -> bool {
+        self.water_level_i(x, y) >= WATER_WET_MIN
+    }
+
+    /// Define a quantidade de água de um tile (0 remove). Só coloca água em
+    /// ar ou em água já existente (não sobrescreve blocos/decoração).
+    pub fn set_water(&mut self, x: usize, y: usize, amount: u8) {
+        if x >= self.w || y >= self.h {
+            return;
+        }
+        let i = y * self.w + x;
+        let amount = amount.min(WATER_MAX);
+        if amount == 0 {
+            if self.tiles[i] == WATER {
+                self.tiles[i] = AIR;
+            }
+            self.water[i] = 0;
+        } else {
+            if !matches!(self.tiles[i], AIR | WATER) {
+                return;
+            }
+            self.tiles[i] = WATER;
+            self.water[i] = amount;
+        }
+        self.water_flow[i] = false;
+        self.light_dirty = true;
+        self.wake_liquid_around(x, y);
+    }
+
+    /// Soma total de unidades de água no mundo (usada nos testes de conservação).
+    pub fn total_water(&self) -> u64 {
+        self.water.iter().map(|&v| v as u64).sum()
+    }
+
+    /// Preenche a camada de água depois da geração: cada tile WATER antigo
+    /// vira um tile cheio (WATER_MAX unidades).
+    fn init_liquids_after_generation(&mut self) {
+        for i in 0..self.tiles.len() {
+            self.water[i] = if self.tiles[i] == WATER { WATER_MAX } else { 0 };
+            self.water_flow[i] = false;
+        }
+        self.water_queue.clear();
+        self.water_queued.fill(false);
+        self.water_accum = 0.0;
+        self.water_scan_t = 0.0;
+    }
+
+    /// Instala mapa e águas carregados de um save, normalizando a consistência
+    /// entre `tiles` e `water` e zerando a fila da simulação. `water = None`
+    /// indica um save antigo (sem quantidades): cada tile WATER vira um tile
+    /// cheio, preservando o comportamento dos mundos anteriores à 0.3.15.
+    pub fn install_loaded_tiles(&mut self, mut tiles: Vec<u8>, water: Option<Vec<u8>>) {
+        let n = self.w * self.h;
+        if tiles.len() != n {
+            tiles = vec![AIR; n];
+        }
+        let has_water = matches!(&water, Some(w) if w.len() == n);
+        let mut out_water = match water {
+            Some(w) if w.len() == n => w,
+            _ => vec![0; n],
+        };
+        for i in 0..n {
+            if tiles[i] == WATER {
+                if has_water {
+                    let v = out_water[i].min(WATER_MAX);
+                    if v == 0 {
+                        // quantidade zero não mantém um tile de água fantasma
+                        tiles[i] = AIR;
+                        out_water[i] = 0;
+                    } else {
+                        out_water[i] = v;
+                    }
+                } else {
+                    out_water[i] = WATER_MAX;
+                }
+            } else {
+                out_water[i] = 0;
+            }
+        }
+        self.tiles = tiles;
+        self.water = out_water;
+        self.water_flow.fill(false);
+        self.water_queue.clear();
+        self.water_queued.fill(false);
+        self.water_accum = 0.0;
+        self.water_scan_t = 0.0;
+    }
+
+    #[inline]
+    fn cell_water(&self, i: usize) -> u8 {
+        if self.tiles.get(i).copied() == Some(WATER) {
+            self.water.get(i).copied().unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// Uma célula pode receber água? Ar sempre; água parcial até completar;
+    /// blocos, lava e decoração bloqueiam.
+    #[inline]
+    fn liquid_can_enter(&self, i: usize) -> bool {
+        match self.tiles.get(i).copied() {
+            Some(AIR) => true,
+            Some(WATER) => self.water[i] < WATER_MAX,
+            _ => false,
+        }
+    }
+
+    fn enqueue_liquid(&mut self, i: usize) {
+        if i < self.water_queued.len() && !self.water_queued[i] {
+            self.water_queued[i] = true;
+            self.water_queue.push_back(i);
+        }
+    }
+
+    fn enqueue_liquid_area(&mut self, cx: i32, cy: i32, r: i32) {
+        let x0 = (cx - r).max(0);
+        let x1 = (cx + r).min(self.w as i32 - 1);
+        let y0 = (cy - r).max(0);
+        let y1 = (cy + r).min(self.h as i32 - 1);
+        for y in y0..=y1 {
+            let row = y as usize * self.w;
+            for x in x0..=x1 {
+                let i = row + x as usize;
+                if self.water[i] > 0 {
+                    self.enqueue_liquid(i);
+                }
+            }
+        }
+    }
+
+    /// Acorda as células de água que podem ter ficado instáveis por causa de
+    /// uma alteração do terreno (minerar/construir/abrir caminho). O raio
+    /// pequeno cobre a vizinhança imediata sem varrer o mundo inteiro.
+    fn wake_liquid_around(&mut self, x: usize, y: usize) {
+        self.activate_liquids_near(x as i32, y as i32, 6);
+        // a própria célula pode ter virado água (set/set_water)
+        let i = y * self.w + x;
+        if self.water[i] > 0 && self.liquid_needs_update(i) {
+            self.enqueue_liquid(i);
+        }
+    }
+
+    /// Ativa somente a água que tem para onde escoar/espalhar dentro de um
+    /// raio ao redor de um ponto (normalmente o jogador). Água parada não é
+    /// enfileirada, evitando trabalho redundante.
+    pub fn activate_liquids_near(&mut self, cx: i32, cy: i32, radius: i32) {
+        let x0 = (cx - radius).max(0);
+        let x1 = (cx + radius).min(self.w as i32 - 1);
+        let y0 = (cy - radius).max(0);
+        let y1 = (cy + radius).min(self.h as i32 - 1);
+        for y in y0..=y1 {
+            let row = y as usize * self.w;
+            for x in x0..=x1 {
+                let i = row + x as usize;
+                if self.tiles[i] == WATER && self.water[i] > 0 && self.liquid_needs_update(i) {
+                    self.enqueue_liquid(i);
+                }
+            }
+        }
+    }
+
+    fn liquid_needs_update(&self, i: usize) -> bool {
+        if self.cell_water(i) == 0 {
+            return false;
+        }
+        let x = i % self.w;
+        let y = i / self.w;
+        let cur = self.water[i];
+        if y + 1 < self.h && self.liquid_can_enter(i + self.w) {
+            return true;
+        }
+        if x > 0 && self.liquid_can_enter(i - 1) && cur > self.cell_water(i - 1) + 1 {
+            return true;
+        }
+        if x + 1 < self.w && self.liquid_can_enter(i + 1) && cur > self.cell_water(i + 1) + 1 {
+            return true;
+        }
+        false
+    }
+
+    /// Avança a simulação de líquidos conforme o tempo real, em passos fixos.
+    /// A ativação ao redor do jogador é refeita periodicamente.
+    pub fn update_liquids(&mut self, dt: f32, focus_x: i32, focus_y: i32) {
+        self.water_scan_t -= dt;
+        if self.water_scan_t <= 0.0 {
+            self.water_scan_t = 0.35;
+            self.activate_liquids_near(focus_x, focus_y, LIQUID_ACTIVATE_RADIUS);
+        }
+        self.water_accum = (self.water_accum + dt.max(0.0)).min(LIQUID_TICK * 4.0);
+        let mut steps = 0;
+        while self.water_accum >= LIQUID_TICK && steps < 3 {
+            self.step_liquids();
+            self.water_accum -= LIQUID_TICK;
+            steps += 1;
+        }
+    }
+
+    /// Um passo da simulação: processa no máximo LIQUID_BUDGET células ativas.
+    /// Cada transferência tira de uma célula e soma em outra (conservação exata).
+    pub fn step_liquids(&mut self) {
+        let n = self.water_queue.len().min(LIQUID_BUDGET);
+        for _ in 0..n {
+            let Some(i) = self.water_queue.pop_front() else { break };
+            if i >= self.water_queued.len() {
+                continue;
+            }
+            self.water_queued[i] = false;
+            self.process_liquid_cell(i);
+        }
+    }
+
+    fn transfer_liquid(&mut self, src: usize, dst: usize, amount: u8) {
+        let sm = self.cell_water(src);
+        let dm = self.cell_water(dst);
+        if sm == 0 || amount == 0 {
+            return;
+        }
+        let free = WATER_MAX.saturating_sub(dm);
+        let mv = amount.min(sm).min(free);
+        if mv == 0 {
+            return;
+        }
+        let dst_tile = self.tiles[dst];
+        if dst_tile == AIR {
+            self.tiles[dst] = WATER;
+        } else if dst_tile != WATER {
+            return;
+        }
+        self.water[src] = sm - mv;
+        self.water[dst] = dm + mv;
+        if self.water[src] == 0 {
+            self.tiles[src] = AIR;
+            self.water_flow[src] = false;
+        }
+    }
+
+    fn process_liquid_cell(&mut self, i: usize) {
+        self.water_flow[i] = false;
+        if self.cell_water(i) == 0 {
+            return;
+        }
+        let w = self.w;
+        let x = i % w;
+        let y = i / w;
+        let cur = self.water[i];
+
+        // 1) Gravidade: tenta descer primeiro.
+        if y + 1 < self.h {
+            let bi = i + w;
+            if self.liquid_can_enter(bi) {
+                let bamt = self.cell_water(bi);
+                let free = WATER_MAX - bamt;
+                let mv = cur.min(free).min(LIQUID_FLOW_DOWN);
+                if mv > 0 {
+                    self.transfer_liquid(i, bi, mv);
+                    self.water_flow[i] = true;
+                    self.water_flow[bi] = true;
+                    self.enqueue_liquid_area(x as i32, y as i32, 1);
+                    self.enqueue_liquid_area(x as i32, (y + 1) as i32, 1);
+                    return;
+                }
+            }
+        }
+
+        // 2) Sem espaço abaixo: espalha lateralmente para o lado mais baixo,
+        //    igualando os níveis (diferença máxima de 1 unidade é estável).
+        let mut sides: [(usize, u8); 2] = [(usize::MAX, 0); 2];
+        let mut count = 0usize;
+        if x > 0 && self.liquid_can_enter(i - 1) {
+            sides[count] = (i - 1, self.cell_water(i - 1));
+            count += 1;
+        }
+        if x + 1 < self.w && self.liquid_can_enter(i + 1) {
+            let ni = i + 1;
+            let na = self.cell_water(ni);
+            // insere ordenado pelo menor nível; empate mantém esquerda primeiro
+            if count == 1 {
+                if na < sides[0].1 {
+                    sides[1] = sides[0];
+                    sides[0] = (ni, na);
+                } else {
+                    sides[1] = (ni, na);
+                }
+            } else {
+                sides[0] = (ni, na);
+            }
+            count += 1;
+        }
+        for &(ni, na) in sides.iter().take(count) {
+            if self.cell_water(i) == 0 {
+                break;
+            }
+            let cur = self.water[i];
+            if cur > na + 1 {
+                let mv = ((cur - na) / 2).clamp(1, LIQUID_FLOW_SIDE);
+                self.transfer_liquid(i, ni, mv);
+                self.enqueue_liquid_area(x as i32, y as i32, 1);
+                let nx = ni % w;
+                self.enqueue_liquid_area(nx as i32, y as i32, 1);
+            }
+        }
+    }
+}
+
 fn spread_light(w: usize, h: usize, solid: &[bool], arr: &mut [u8], buckets: &mut [Vec<usize>]) {
     let n = w * h;
     let mut cur = 15usize;
@@ -2992,4 +3372,230 @@ mod tests {
             }
         }
     }
+
+    // ── Simulação de água por quantidade (testes obrigatórios) ────────────
+
+    fn mundo_teste(w: usize, h: usize) -> World {
+        World {
+            w,
+            h,
+            tiles: vec![AIR; w * h],
+            sky: vec![0; w * h],
+            blk: vec![0; w * h],
+            light_dirty: false,
+            seed: 42,
+            spawn_x: 0.0,
+            spawn_y: 0.0,
+            spawn_tile: (0, 0),
+            chests: HashMap::new(),
+            time: 0.0,
+            day: 1,
+            biome_at: vec![Biome::Forest; w],
+            surface_at: vec![h; w],
+            altar_tile: None,
+            water: vec![0; w * h],
+            water_flow: vec![false; w * h],
+            water_queue: std::collections::VecDeque::new(),
+            water_queued: vec![false; w * h],
+            water_accum: 0.0,
+            water_scan_t: 0.0,
+        }
+    }
+
+    fn passos_agua(w: &mut World, passos: usize, fx: i32, fy: i32) {
+        for _ in 0..passos {
+            w.update_liquids(1.0 / 30.0, fx, fy);
+        }
+    }
+
+    #[test]
+    fn agua_cai_em_espaco_vazio() {
+        let mut w = mundo_teste(9, 14);
+        for x in 0..9 {
+            w.set(x, 11, STONE);
+        }
+        w.set_water(4, 2, WATER_MAX);
+        assert_eq!(w.total_water(), WATER_MAX as u64);
+        passos_agua(&mut w, 90, 4, 2);
+        // a água desceu e repousa no chão, sem sumir nem multiplicar
+        assert_eq!(w.total_water(), WATER_MAX as u64);
+        assert_eq!(w.water_level(4, 2), 0, "origem deveria ter esvaziado");
+        assert_eq!(w.get(4, 2), AIR);
+        let no_chao: u32 = (0..9).map(|x| w.water_level(x, 10) as u32).sum();
+        assert_eq!(no_chao, WATER_MAX as u32, "toda a água deveria estar sobre o piso");
+        assert!(w.water_level(4, 10) > 0, "coluna abaixo da origem recebeu água");
+    }
+
+    #[test]
+    fn agua_se_espalha_horizontalmente() {
+        let mut w = mundo_teste(17, 8);
+        for x in 0..17 {
+            w.set(x, 5, STONE);
+        }
+        for y in 0..8 {
+            w.set(0, y, STONE);
+            w.set(16, y, STONE);
+        }
+        w.set_water(8, 4, WATER_MAX);
+        passos_agua(&mut w, 500, 8, 4);
+        assert_eq!(w.total_water(), WATER_MAX as u64, "conservação");
+        let niveis: Vec<u8> = (1..=15).map(|x| w.water_level(x, 4)).collect();
+        assert!(niveis.iter().all(|&n| n > 0), "deveria espalhar por todo o piso: {niveis:?}");
+        let max = *niveis.iter().max().unwrap();
+        let min = *niveis.iter().min().unwrap();
+        // equilíbrio local: vizinhos diferem no máximo 1 unidade
+        for par in niveis.windows(2) {
+            assert!(par[0].abs_diff(par[1]) <= 1, "vizinhos deveriam equalizar: {niveis:?}");
+        }
+        assert!(max - min <= 12, "superfície deveria ficar quase plana: {niveis:?}");
+        let soma: u32 = niveis.iter().map(|&n| n as u32).sum();
+        assert_eq!(soma, WATER_MAX as u32);
+    }
+
+    #[test]
+    fn agua_forma_poca_em_cavidade() {
+        let mut w = mundo_teste(11, 12);
+        // cavidade em U: piso em y=10, paredes em x=2 e x=8
+        for x in 2..=8 {
+            w.set(x, 10, STONE);
+        }
+        for y in 4..=10 {
+            w.set(2, y, STONE);
+            w.set(8, y, STONE);
+        }
+        for x in 4..=6 {
+            w.set_water(x, 6, WATER_MAX);
+        }
+        let total = 3 * WATER_MAX as u64;
+        assert_eq!(w.total_water(), total);
+        passos_agua(&mut w, 700, 5, 8);
+        assert_eq!(w.total_water(), total, "conservação na poça");
+        let fundo: Vec<u8> = (3..=7).map(|x| w.water_level(x, 9)).collect();
+        assert!(fundo.iter().all(|&n| n > 0), "fundo da cavidade deveria ficar coberto: {fundo:?}");
+        let max = *fundo.iter().max().unwrap();
+        let min = *fundo.iter().min().unwrap();
+        for par in fundo.windows(2) {
+            assert!(par[0].abs_diff(par[1]) <= 1, "poça deveria equalizar entre vizinhos: {fundo:?}");
+        }
+        assert!(max - min <= 4, "poça deveria ficar plana: {fundo:?}");
+        let soma: u32 = fundo.iter().map(|&n| n as u32).sum();
+        assert_eq!(soma as u64, total, "toda a água deveria estar no fundo da cavidade");
+        assert!(w.water_level(5, 8) == 0, "3 tiles cheios cabem numa única camada de 5 células");
+        for y in 0..12 {
+            for x in 0..11 {
+                if w.water_level(x, y) > 0 {
+                    assert!((3..=7).contains(&x) && (4..=9).contains(&y), "vazou para ({x},{y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agua_contida_por_paredes() {
+        let mut w = mundo_teste(13, 10);
+        // caixa selada: paredes x=1 e x=9, teto y=1, piso y=8
+        for x in 1..=9 {
+            w.set(x, 1, STONE);
+            w.set(x, 8, STONE);
+        }
+        for y in 1..=8 {
+            w.set(1, y, STONE);
+            w.set(9, y, STONE);
+        }
+        for (x, y) in [(3, 3), (4, 3), (5, 3), (6, 3)] {
+            w.set_water(x, y, WATER_MAX);
+        }
+        let total = 4 * WATER_MAX as u64;
+        passos_agua(&mut w, 800, 5, 6);
+        assert_eq!(w.total_water(), total);
+        for y in 0..10 {
+            for x in 0..13 {
+                assert_eq!(w.get(1, y), if (1..=8).contains(&y) { STONE } else { w.get(1, y) });
+                if w.water_level(x, y) > 0 {
+                    assert!((2..=8).contains(&x) && (2..=7).contains(&y), "água atravessou a parede em ({x},{y})");
+                }
+            }
+        }
+        // fora da caixa continua tudo seco
+        for x in 0..13 {
+            if x < 1 || x > 9 {
+                for y in 0..10 {
+                    assert_eq!(w.water_level(x, y), 0, "vazou para fora em ({x},{y})");
+                }
+            }
+        }
+        // as paredes continuam sólidas
+        for x in 1..=9 {
+            assert_eq!(w.get(x, 1), STONE);
+            assert_eq!(w.get(x, 8), STONE);
+        }
+        for y in 1..=8 {
+            assert_eq!(w.get(1, y), STONE);
+            assert_eq!(w.get(9, y), STONE);
+        }
+    }
+
+    #[test]
+    fn agua_conservada_em_cenario_complexo() {
+        let mut w = mundo_teste(22, 16);
+        // piso com degraus e uma bacia; água cai de duas alturas diferentes
+        for x in 0..22 {
+            w.set(x, 14, STONE);
+        }
+        for y in 8..=13 {
+            w.set(5, y, STONE);
+            w.set(16, y, STONE);
+        }
+        for x in 5..=16 {
+            w.set(x, 11, STONE);
+        }
+        // abre um vão no patamar para a água descer em cascata
+        w.set(10, 11, AIR);
+        for (x, y, n) in [(8, 2, 16), (9, 2, 7), (7, 5, 13), (12, 6, 16), (13, 6, 9), (4, 9, 16)] {
+            w.set_water(x, y, n);
+        }
+        let total = w.total_water();
+        assert!(total > 0);
+        for passo in 0..1200 {
+            w.update_liquids(1.0 / 30.0, 10, 8);
+            assert_eq!(w.total_water(), total, "água mudou de quantidade no passo {passo}");
+            // consistência: todo tile WATER tem quantidade > 0 e todo tile
+            // não-WATER tem quantidade 0
+            for i in 0..w.tiles.len() {
+                if w.tiles[i] == WATER {
+                    assert!(w.water[i] > 0 && w.water[i] <= WATER_MAX);
+                } else {
+                    assert_eq!(w.water[i], 0, "quantidade órfã no índice {i}");
+                }
+            }
+        }
+        assert_eq!(w.total_water(), total);
+    }
+
+
+    #[test]
+    fn agua_estavel_nao_gera_trabalho_redundante() {
+        // Depois de equalizada, a água parada não deve ser enfileirada pela
+        // varredura de ativação (fila de células ativas fica vazia).
+        let mut w = mundo_teste(17, 8);
+        for x in 0..17 {
+            w.set(x, 5, STONE);
+        }
+        for y in 0..8 {
+            w.set(0, y, STONE);
+            w.set(16, y, STONE);
+        }
+        w.set_water(8, 4, WATER_MAX);
+        passos_agua(&mut w, 500, 8, 4);
+        w.water_queue.clear();
+        w.water_queued.fill(false);
+        w.activate_liquids_near(8, 4, 40);
+        assert!(w.water_queue.is_empty(), "água parada não deveria acordar: {} células", w.water_queue.len());
+        // e um passo da simulação não altera nenhum nível
+        let antes: Vec<u8> = w.water.clone();
+        w.step_liquids();
+        assert_eq!(w.water, antes, "passo sem trabalho não deveria mudar a água");
+        assert_eq!(w.total_water(), WATER_MAX as u64);
+    }
+
 }

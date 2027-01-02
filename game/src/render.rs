@@ -308,6 +308,259 @@ pub fn paint_background(painter: &Painter, g: &Game, cam: &Camera, rect: Rect, d
     }
 }
 
+// Água ---------------------------------------------------------------------------
+
+/// Quadrilátero com gradiente vertical (usado no corpo da água).
+fn water_gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(Shape::mesh(mesh));
+}
+
+fn water_cell_hash(tx: i32, ty: i32) -> u32 {
+    (tx as u32).wrapping_mul(73_856_093) ^ (ty as u32).wrapping_mul(19_349_663) ^ 0x51A7_3B21
+}
+
+/// Célula de ar entre uma fonte que está caindo e a água logo abaixo. Como a
+/// simulação move pacotes discretos de água, no meio da queda pode haver um
+/// ou mais tiles vazios entre dois trechos molhados; a renderização preenche
+/// esse vão com a coluna da cascata para que ela pareça contínua.
+fn water_fall_bridge(g: &Game, tx: i32, ty: i32) -> Option<u8> {
+    let w = g.world.w as i32;
+    let h = g.world.h as i32;
+    if tx < 0 || ty < 0 || tx >= w || ty >= h {
+        return None;
+    }
+    let idx = |y: i32| y as usize * g.world.w + tx as usize;
+    if g.world.tiles[idx(ty)] != AIR {
+        return None;
+    }
+    let mut src = 0u8;
+    for d in 1..=16 {
+        let y = ty - d;
+        if y < 0 {
+            break;
+        }
+        let j = idx(y);
+        match g.world.tiles[j] {
+            WATER => {
+                if g.world.water_flow[j] && g.world.water[j] > 0 {
+                    src = g.world.water[j];
+                }
+                break;
+            }
+            AIR => {}
+            _ => break,
+        }
+    }
+    if src == 0 {
+        return None;
+    }
+    let mut lands = false;
+    for d in 1..=16 {
+        let y = ty + d;
+        if y >= h {
+            break;
+        }
+        let j = idx(y);
+        match g.world.tiles[j] {
+            WATER => {
+                lands = true;
+                break;
+            }
+            AIR => {}
+            _ => break,
+        }
+    }
+    if lands {
+        Some(src)
+    } else {
+        None
+    }
+}
+
+/// Desenha a água com quantidade por tile: poças com superfície proporcional
+/// ao preenchimento, ondas sutis e quedas contínuas. É desenhada depois dos
+/// blocos e antes da escuridão, então a iluminação subterrânea se aplica igual.
+fn draw_water_pass(
+    painter: &Painter,
+    rect: Rect,
+    g: &Game,
+    cam: &Camera,
+    tx0: i32,
+    ty0: i32,
+    tx1: i32,
+    ty1: i32,
+    t: f32,
+) {
+    let scale = cam.scale();
+    let px = scale; // 1 pixel de arte em pixels de tela
+    let size = TILE * scale;
+    let w = g.world.w as i32;
+    let h = g.world.h as i32;
+
+    for ty in ty0..=ty1 {
+        if ty < 0 || ty >= h {
+            continue;
+        }
+        for tx in tx0..=tx1 {
+            if tx < 0 || tx >= w {
+                continue;
+            }
+            let level_raw = g.world.water_level(tx as usize, ty as usize);
+            let idx = ty as usize * g.world.w + tx as usize;
+            let flow_raw = level_raw > 0 && g.world.water_flow[idx];
+            let (level, flow, actual) = if level_raw > 0 {
+                (level_raw, flow_raw, true)
+            } else if let Some(src) = water_fall_bridge(g, tx, ty) {
+                (src, true, false)
+            } else {
+                continue;
+            };
+            let p = cam.to_screen(rect, tx as f32 * TILE, ty as f32 * TILE);
+            let r = Rect::from_min_size(p, egui::vec2(size, size));
+            let frac = (level as f32 / WATER_MAX as f32).clamp(0.0, 1.0);
+            let above = if ty > 0 { g.world.water_level(tx as usize, (ty - 1) as usize) } else { 0 };
+            let below = if ty + 1 < h { g.world.water_level(tx as usize, (ty + 1) as usize) } else { 0 };
+            let left = if tx > 0 { g.world.water_level((tx - 1) as usize, ty as usize) } else { 0 };
+            let right = if tx + 1 < w { g.world.water_level((tx + 1) as usize, ty as usize) } else { 0 };
+            let cell_h = water_cell_hash(tx, ty);
+            let edge_w = (0.55 * px).max(1.1);
+
+            if flow {
+                // ── queda d'água: coluna contínua com veios animados ──────────
+                let base_a = (132.0 + 58.0 * frac) as u8;
+                painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(0x3f, 0x82, 0xd8, base_a));
+                // veios verticais que descem e se repetem, dando sensação de fluxo
+                for k in 0..3u32 {
+                    let xf = match k {
+                        0 => 0.26,
+                        1 => 0.50,
+                        _ => 0.73,
+                    };
+                    let jitter = (hash_f(cell_h ^ (k * 7919)) - 0.5) * 0.10;
+                    let sw = if k == 1 { 0.14 } else { 0.075 } * size;
+                    let x0 = r.left() + (xf + jitter) * size - sw * 0.5;
+                    let dash_h = size * (0.26 + 0.08 * ((cell_h >> (k * 3)) & 3) as f32 / 3.0);
+                    let period = size - dash_h;
+                    let phase = hash_f(cell_h ^ (k * 104_729));
+                    let y0 = r.top() + ((t * (1.35 + 0.18 * k as f32) + phase + tx as f32 * 0.13 + ty as f32 * 0.31).rem_euclid(1.0)) * period;
+                    let dr = Rect::from_min_size(pos2(x0, y0), egui::vec2(sw, dash_h));
+                    let a = (52.0 + 36.0 * frac) as u8;
+                    painter.rect_filled(dr, 0.0, Color32::from_rgba_unmultiplied(0xbf, 0xe3, 0xff, a));
+                }
+                // borda superior iluminada apenas na nascente real da queda
+                if actual && above == 0 {
+                    let top_h = (0.9 * px).min(size);
+                    painter.rect_filled(
+                        Rect::from_min_size(r.left_top(), egui::vec2(size, top_h)),
+                        0.0,
+                        Color32::from_rgba_unmultiplied(0xaf, 0xd9, 0xff, 150),
+                    );
+                }
+                // bordas laterais discretas quando há ar dos lados
+                if left == 0 {
+                    painter.rect_filled(Rect::from_min_size(r.left_top(), egui::vec2(edge_w, size)), 0.0, Color32::from_rgba_unmultiplied(0x1e, 0x4a, 0x95, 85));
+                }
+                if right == 0 {
+                    painter.rect_filled(Rect::from_min_size(pos2(r.right() - edge_w, r.top()), egui::vec2(edge_w, size)), 0.0, Color32::from_rgba_unmultiplied(0x1e, 0x4a, 0x95, 85));
+                }
+                continue;
+            }
+
+            // ── poça / corpo d'água: preenche de baixo para cima ─────────────
+            let fill_h = (size * frac).max(1.0).min(size);
+            let top_y = r.bottom() - fill_h;
+            let body = Rect::from_min_size(pos2(r.left(), top_y), egui::vec2(size, fill_h));
+            let surface = above == 0;
+            let full = level >= WATER_MAX;
+
+            if full && !surface {
+                // interior de uma coluna cheia: cor uniforme (sem faixas entre tiles)
+                let deep_a = (0.78 + 0.12 * ((ty as f32 * 0.7 + t * 0.6).sin() * 0.5 + 0.5)) * 205.0;
+                painter.rect_filled(body, 0.0, Color32::from_rgba_unmultiplied(0x30, 0x6a, 0xc0, deep_a as u8));
+                // pequenos reflexos internos muito sutis
+                for k in 0..2u32 {
+                    let ph = hash_f(cell_h ^ (k * 3571));
+                    let gx = r.left() + (0.15 + 0.6 * ph) * size + (t * 0.35 + ph * 6.0).sin() * 0.06 * size;
+                    let gy = r.top() + (0.25 + 0.5 * hash_f(cell_h ^ (k * 911))) * size;
+                    let gr = Rect::from_min_size(pos2(gx, gy), egui::vec2(size * 0.20, (0.5 * px).max(1.0)));
+                    let a = (14.0 + 10.0 * ((t * 1.1 + ph * 9.0).sin() * 0.5 + 0.5)) as u8;
+                    painter.rect_filled(gr.intersect(body), 0.0, Color32::from_rgba_unmultiplied(0x9f, 0xcf, 0xff, a));
+                }
+            } else {
+                // superfície (parcial ou topo de coluna cheia): gradiente suave
+                let top_col = Color32::from_rgba_unmultiplied(0x58, 0x9e, 0xe8, 200);
+                let bot_col = Color32::from_rgba_unmultiplied(0x2b, 0x62, 0xb8, 212);
+                water_gradient(painter, body, top_col, bot_col);
+            }
+
+            if surface {
+                // linha de superfície com pequena ondulação coerente entre tiles
+                let segs = 4usize;
+                let seg_w = size / segs as f32;
+                let wave_h = (fill_h * 0.35).clamp(1.0, 1.15 * px);
+                for s in 0..segs {
+                    let art_x = tx as f32 * 16.0 + (s as f32 + 0.5) * 4.0;
+                    let ph = art_x * 0.21 + t * 2.2;
+                    let wave = (ph.sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+                    let a = (92.0 + 112.0 * wave) as u8;
+                    let hh = (wave_h * (0.72 + 0.28 * wave)).min(fill_h).max(1.0);
+                    let sr = Rect::from_min_size(pos2(r.left() + s as f32 * seg_w, top_y), egui::vec2(seg_w + 0.25, hh));
+                    painter.rect_filled(sr, 0.0, Color32::from_rgba_unmultiplied(0xb9, 0xe0, 0xff, a));
+                }
+                // brilhos deslizando de leve sobre a superfície
+                if level >= 4 {
+                    let n = if level >= 10 { 2 } else { 1 };
+                    for k in 0..n {
+                        let ph = hash_f(cell_h ^ (k * 6151 + 17));
+                        let gl_w = size * (0.10 + 0.06 * ph);
+                        let travel = ((t * 0.22 + ph * 3.0).sin() * 0.5 + 0.5) * 0.55;
+                        let gx = r.left() + size * (0.18 + travel);
+                        let gy = (top_y + (0.55 * px)).min(r.bottom() - 1.0);
+                        let a = (60.0 + 75.0 * ((t * 1.7 + ph * 7.0).sin() * 0.5 + 0.5)) as u8;
+                        let gr = Rect::from_min_size(pos2(gx, gy), egui::vec2(gl_w, (0.5 * px).max(1.0)));
+                        painter.rect_filled(gr.intersect(body), 0.0, Color32::from_rgba_unmultiplied(0xd6, 0xee, 0xff, a));
+                    }
+                }
+            }
+
+            // borda inferior mais escura quando a água repousa sobre algo
+            if below == 0 && level < WATER_MAX {
+                let bh = (0.55 * px).min(fill_h);
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(r.left(), r.bottom() - bh), egui::vec2(size, bh)),
+                    0.0,
+                    Color32::from_rgba_unmultiplied(0x1d, 0x48, 0x92, 105),
+                );
+            }
+            // bordas laterais discretas só contra o ar (sem costura entre águas)
+            if left == 0 {
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(r.left(), top_y), egui::vec2(edge_w, fill_h)),
+                    0.0,
+                    Color32::from_rgba_unmultiplied(0x1e, 0x4a, 0x95, 80),
+                );
+            }
+            if right == 0 {
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(r.right() - edge_w, top_y), egui::vec2(edge_w, fill_h)),
+                    0.0,
+                    Color32::from_rgba_unmultiplied(0x1e, 0x4a, 0x95, 80),
+                );
+            }
+        }
+    }
+}
+
 // Mundo --------------------------------------------------------------------------
 
 /// Desenha o quadro completo do jogo dentro de `rect`.
@@ -342,10 +595,15 @@ pub fn draw_world(
             if tile == AIR {
                 continue;
             }
-            let is_anim = matches!(tile, TORCH | WATER | LAVA);
+            // a água tem passe próprio (quantidade por tile); os demais tiles
+            // continuam vindo do atlas procedural
+            if tile == WATER {
+                continue;
+            }
+            let is_anim = matches!(tile, TORCH | LAVA);
             let variant = if is_anim {
                 let sp = match tile {
-                    WATER | LAVA => 5.0,
+                    LAVA => 5.0,
                     _ => 9.0,
                 };
                 (((t * sp) as u32) + tile_variant(tx, ty)) % 3
@@ -356,6 +614,7 @@ pub fn draw_world(
             draw_uv(painter, atlas, uv, cam.tile_rect(rect, tx, ty), Color32::WHITE, false);
         }
     }
+    draw_water_pass(painter, rect, g, cam, tx0, ty0, tx1, ty1, t);
 
     // realce do tile sob o cursor + rachaduras da mineração
     if show_cursor {

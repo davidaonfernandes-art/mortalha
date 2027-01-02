@@ -4,8 +4,8 @@
 use crate::game::{Equipment, Game, Npc, Player, Stats, EQUIP_SLOTS};
 use crate::inventory::{Inventory, Stack};
 use crate::world::{
-    rle_decode, rle_encode, tile_def, Chest, AIR, ALTAR, CHEST, LEAVES, LEGACY_WORLD_H,
-    LEGACY_WORLD_W, TILE, TRUNK, WATER,
+    rle_decode, rle_encode, tile_def, Chest, AIR, CHEST, LEAVES, LEGACY_WORLD_H,
+    LEGACY_WORLD_W, TILE, TRUNK, WATER, WATER_MAX,
 };
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -55,6 +55,10 @@ struct SaveData {
     name: Option<String>,
     seed: u64,
     tiles_rle: Vec<u8>,
+    /// Quantidade de água por tile (0..=WATER_MAX), RLE. Saves anteriores à
+    /// 0.3.15 não tinham esse campo: neles cada tile WATER vale um tile cheio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    water_rle: Vec<u8>,
     time: f32,
     day: u32,
     player: PlayerSave,
@@ -267,11 +271,24 @@ pub fn save_game(dir: &Path, g: &Game) -> Result<(), String> {
 
 pub fn save_game_slot(dir: &Path, slot: usize, g: &Game, name: Option<&str>) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("não foi possível criar {}: {e}", dir.display()))?;
+    // garante que só tiles WATER guardem quantidade de água
+    let mut water = g.world.water.clone();
+    if water.len() != g.world.tiles.len() {
+        water = vec![0; g.world.tiles.len()];
+    }
+    for i in 0..water.len() {
+        if g.world.tiles[i] == WATER {
+            water[i] = water[i].min(WATER_MAX);
+        } else {
+            water[i] = 0;
+        }
+    }
     let data = SaveData {
         version: SAVE_VERSION,
         name: name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
         seed: g.world.seed,
         tiles_rle: rle_encode(&g.world.tiles),
+        water_rle: rle_encode(&water),
         time: g.world.time,
         day: g.world.day,
         player: PlayerSave {
@@ -348,7 +365,8 @@ pub fn archive_old_slot(dir: &Path, slot: usize) -> Option<PathBuf> {
 /// 2. conserta árvores: reconecta lacunas no tronco (abertas por água antiga)
 ///    e remove restos de tronco/copa que ficaram flutuando sem base no chão.
 fn cleanup_loaded_tiles(tiles: &mut [u8], w: usize, h: usize) {
-    // 1) água: de baixo para cima em cada coluna; sem apoio sólido/líquido abaixo, some.
+    // 1) água de saves antigos (sem quantidades): de baixo para cima em cada
+    // coluna; sem apoio sólido/líquido abaixo, some.
     for x in 0..w {
         for y in (0..h.saturating_sub(1)).rev() {
             if tiles[y * w + x] != WATER {
@@ -362,6 +380,12 @@ fn cleanup_loaded_tiles(tiles: &mut [u8], w: usize, h: usize) {
         }
     }
     // 2) árvores
+    repair_loaded_trees(tiles, w, h);
+}
+
+/// Conserta árvores de um save (fecha lacunas no tronco e remove restos
+/// flutuantes). Não mexe na água: as quantidades carregadas são preservadas.
+fn repair_loaded_trees(tiles: &mut [u8], w: usize, h: usize) {
     for x in 0..w {
         let ys: Vec<usize> = (0..h).filter(|&y| tiles[y * w + x] == TRUNK).collect();
         if ys.is_empty() {
@@ -591,10 +615,25 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     }
     let mut g = Game::new(data.seed);
     let expected = g.world.w * g.world.h;
+    let w = g.world.w;
+    let h = g.world.h;
     // saves antigos tinham 1000x480: encaixa o mundo antigo no centro do novo
     let mut legacy_x_tiles = 0i32;
-    let mut tiles = match rle_decode(&data.tiles_rle, expected) {
-        Some(t) => t,
+    let has_water_data = !data.water_rle.is_empty();
+    let (tiles, water_opt) = match rle_decode(&data.tiles_rle, expected) {
+        Some(mut t) => {
+            if has_water_data {
+                // save novo: preserva as quantidades exatas; só repara árvores
+                repair_loaded_trees(&mut t, w, h);
+                let water = rle_decode(&data.water_rle, expected)
+                    .ok_or_else(|| "mapa de água do save inválido".to_string())?;
+                (t, Some(water))
+            } else {
+                // save antigo (sem quantidades): limpeza histórica e água cheia
+                cleanup_loaded_tiles(&mut t, w, h);
+                (t, None)
+            }
+        }
         None => {
             let mut old = rle_decode(&data.tiles_rle, LEGACY_WORLD_W * LEGACY_WORLD_H)
                 .ok_or_else(|| "mapa do save inválido".to_string())?;
@@ -605,25 +644,29 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
             let off = (g.world.w - LEGACY_WORLD_W) / 2;
             legacy_x_tiles = off as i32;
             let mut merged = g.world.tiles.clone();
+            let mut merged_water = g.world.water.clone();
+            if merged_water.len() != expected {
+                merged_water = vec![0; expected];
+            }
             for y in 0..LEGACY_WORLD_H {
                 let src = y * LEGACY_WORLD_W;
                 let dst = y * g.world.w + off;
                 merged[dst..dst + LEGACY_WORLD_W].copy_from_slice(&old[src..src + LEGACY_WORLD_W]);
+                for i in 0..LEGACY_WORLD_W {
+                    merged_water[dst + i] = if old[src + i] == WATER { WATER_MAX } else { 0 };
+                }
             }
             // os baús gerados dentro da área antiga dão lugar aos baús do save
             let lo = off as i32;
             let hi = (off + LEGACY_WORLD_W) as i32;
             g.world.chests.retain(|&(x, _), _| x < lo || x >= hi);
-            merged
+            (merged, Some(merged_water))
         }
     };
-    let w = g.world.w;
-    let h = g.world.h;
     if legacy_x_tiles == 0 {
-        cleanup_loaded_tiles(&mut tiles, w, h);
         g.world.chests.clear();
     }
-    g.world.tiles = tiles;
+    g.world.install_loaded_tiles(tiles, water_opt);
     g.world.time = data.time;
     g.world.day = data.day.max(1);
     for c in data.chests {
@@ -743,6 +786,11 @@ pub fn load_world(dir: &Path, slot: usize) -> Result<Option<(Game, Option<String
     } else if g.stats.bosses_killed == 0 && g.inv.count("ancient_seed") == 0 {
         g.toast("Dica: a Semente Antiga fica no baú da câmara do Altar das Raízes, sob a Árvore Morta perto do spawn.");
     }
+    // Retoma a simulação de água perto do jogador com as quantidades exatas
+    // que acabaram de ser carregadas (nenhuma célula é recriada/zerada).
+    let pcx = (g.player.cx() / TILE).floor() as i32;
+    let pcy = (g.player.cy() / TILE).floor() as i32;
+    g.world.activate_liquids_near(pcx, pcy, crate::world::LIQUID_ACTIVATE_RADIUS);
     g.world.recompute_light();
     g.spawn_timer = 4.0;
     Ok(Some((g, data.name)))
@@ -812,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn limpeza_remove_agua_flutuante_e_conserta_arvores() {
+    fn save_preserva_agua_e_conserta_arvores() {
         let dir = tempfile::tempdir().unwrap();
         let mut g = Game::new(99);
         let w = g.world.w;
@@ -882,10 +930,13 @@ mod tests {
 
         save_game(dir.path(), &g).unwrap();
         let g2 = load_game(dir.path()).unwrap().expect("save carregado");
-        // água flutuante removida (em cascata) e a poça apoiada mantida
-        assert_eq!(g2.world.get(wx, wy), AIR);
-        assert_eq!(g2.world.get(wx, wy - 1), AIR);
+        // as quantidades de água são preservadas exatamente no save/load
+        assert_eq!(g2.world.get(wx, wy), WATER);
+        assert_eq!(g2.world.get(wx, wy - 1), WATER);
+        assert_eq!(g2.world.water_level(wx, wy), WATER_MAX);
+        assert_eq!(g2.world.water_level(wx, wy - 1), WATER_MAX);
         assert_eq!(g2.world.get(sx, sy), WATER);
+        assert_eq!(g2.world.water_level(sx, sy), WATER_MAX);
         // lacuna fechada
         assert_eq!(g2.world.get(tx, ty - 2), TRUNK);
         assert_eq!(g2.world.get(tx, ty - 3), TRUNK);
@@ -1057,6 +1108,7 @@ mod tests {
 
     #[test]
     fn save_antigo_de_mundo_pequeno_e_encaixado_no_centro() {
+        use crate::world::ALTAR;
         let dir = tempfile::tempdir().unwrap();
         let g = Game::new(555);
         let off = (g.world.w - LEGACY_WORLD_W) / 2;
@@ -1073,6 +1125,7 @@ mod tests {
             name: None,
             seed: 555,
             tiles_rle: rle_encode(&old_tiles),
+            water_rle: Vec::new(),
             time: 12.0,
             day: 2,
             player: PlayerSave { x: old_px, y: 150.0 * TILE, hp: 80.0, max_hp: 100, facing: 1, accessory: None, equipment: Equipment::default() },
@@ -1139,6 +1192,7 @@ mod tests {
             name: Some("antigo".into()),
             seed: 777,
             tiles_rle: rle_encode(&old_tiles),
+            water_rle: Vec::new(),
             time: 30.0,
             day: 3,
             player: PlayerSave {
@@ -1279,4 +1333,82 @@ mod tests {
         }
         assert_eq!(cave_after, count_before, "não repete o sorteio depois de atualizar");
     }
+
+    #[test]
+    fn save_carrega_agua_exata_e_retoma_simulacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(2024);
+        let (x0, y0, w, h) = (100usize, 180usize, 16usize, 12usize);
+        // sala isolada por pedra (paredes, teto e piso)
+        for x in x0 - 1..=x0 + w {
+            for y in y0 - 1..=y0 + h {
+                g.world.set(x, y, crate::world::STONE);
+            }
+        }
+        g.world.chests.retain(|&(x, y), _| {
+            let (xu, yu) = (x as usize, y as usize);
+            !(xu >= x0 - 1 && xu <= x0 + w && yu >= y0 - 1 && yu <= y0 + h)
+        });
+        for x in x0..x0 + w {
+            for y in y0..y0 + h {
+                g.world.set(x, y, AIR);
+            }
+        }
+        let yf = y0 + h - 1; // linha do piso interno
+        // água cai de uma altura e se espalha: a origem fica seca
+        g.world.set_water(x0 + 2, yf - 6, 200);
+        for _ in 0..80 {
+            g.world.update_liquids(1.0 / 30.0, (x0 + 2) as i32, yf as i32);
+        }
+        assert_eq!(g.world.tile_i((x0 + 2) as i32, (yf - 6) as i32), AIR);
+        assert_eq!(g.world.water_level(x0 + 2, yf - 6), 0);
+        // níveis parciais variados no piso + uma célula ainda suspensa
+        g.world.set_water(x0 + 5, yf, 37);
+        g.world.set_water(x0 + 6, yf, 151);
+        g.world.set_water(x0 + 7, yf, WATER_MAX);
+        g.world.set_water(x0 + 10, yf - 5, 88);
+        let total = g.world.total_water();
+        let tiles_antes: Vec<u8> = (y0..y0 + h)
+            .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+            .map(|(x, y)| g.world.get(x, y))
+            .collect();
+        let niveis_antes: Vec<u8> = (y0..y0 + h)
+            .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+            .map(|(x, y)| g.world.water_level(x, y))
+            .collect();
+
+        save_game(dir.path(), &g).unwrap();
+        let mut g2 = load_game(dir.path()).unwrap().expect("mundo salvo carregado");
+        let tiles_depois: Vec<u8> = (y0..y0 + h)
+            .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+            .map(|(x, y)| g2.world.get(x, y))
+            .collect();
+        let niveis_depois: Vec<u8> = (y0..y0 + h)
+            .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+            .map(|(x, y)| g2.world.water_level(x, y))
+            .collect();
+        assert_eq!(tiles_depois, tiles_antes, "tiles da região preservados");
+        assert_eq!(niveis_depois, niveis_antes, "quantidades de água preservadas exatamente");
+        assert_eq!(g2.world.total_water(), total, "total de água preservado");
+        // a origem antiga continua seca (a água não reaparece onde já saiu)
+        assert_eq!(g2.world.tile_i((x0 + 2) as i32, (yf - 6) as i32), AIR);
+        assert_eq!(g2.world.water_level(x0 + 2, yf - 6), 0);
+        assert_eq!(g2.world.water_level(x0 + 5, yf), 37);
+        assert_eq!(g2.world.water_level(x0 + 6, yf), 151);
+        assert_eq!(g2.world.water_level(x0 + 7, yf), WATER_MAX);
+        assert_eq!(g2.world.water_level(x0 + 10, yf - 5), 88);
+
+        // a simulação retoma do estado carregado: a célula suspensa cai
+        for _ in 0..300 {
+            g2.world.update_liquids(1.0 / 30.0, (x0 + 8) as i32, (yf - 2) as i32);
+        }
+        assert_eq!(g2.world.total_water(), total, "conservação após retomar");
+        assert_eq!(g2.world.water_level(x0 + 10, yf - 5), 0, "água suspensa deveria cair");
+        assert_eq!(g2.world.tile_i((x0 + 10) as i32, (yf - 5) as i32), AIR);
+        assert!(
+            (yf - 4..=yf).any(|y| g2.world.water_level(x0 + 10, y) > 0),
+            "água deveria ter descido para a região abaixo"
+        );
+    }
+
 }

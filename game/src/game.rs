@@ -723,11 +723,17 @@ impl Game {
             if self.player.respawn_t <= 0.0 {
                 self.respawn();
             }
+            let ptx = (self.player.cx() / TILE).floor() as i32;
+            let pty = (self.player.cy() / TILE).floor() as i32;
+            self.world.update_liquids(dt, ptx, pty);
             self.world.ensure_light();
             return;
         }
 
         self.update_player(dt, c);
+        let ptx = (self.player.cx() / TILE).floor() as i32;
+        let pty = (self.player.cy() / TILE).floor() as i32;
+        self.world.update_liquids(dt, ptx, pty);
         self.update_boss(dt);
         self.update_boss_projs(dt);
         self.update_enemies(dt);
@@ -801,7 +807,8 @@ impl Game {
         let tcx = (p.cx() / TILE).floor() as i32;
         let tcy = (p.cy() / TILE).floor() as i32;
         let liq = tile_def(self.world.tile_i(tcx, tcy)).liquid;
-        p.in_water = liq == 1;
+        // água rasa (pouca quantidade) não conta como nadar; lava continua tile
+        p.in_water = self.world.is_deep_water_at(tcx, tcy);
         p.in_lava = liq == 2;
 
         // movimento horizontal
@@ -3347,4 +3354,101 @@ mod tests {
         assert_eq!(g.world.chests.len(), g2.world.chests.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // ── Água: integração com mineração e construção ───────────────────────
+
+    /// Cava uma sala retangular isolada por paredes de pedra dentro do mundo.
+    fn caixa_isolada(g: &mut Game, x0: usize, y0: usize, w: usize, h: usize) {
+        for x in x0 - 1..=x0 + w {
+            for y in y0 - 1..=y0 + h {
+                g.world.set(x, y, STONE);
+            }
+        }
+        g.world.chests.retain(|&(x, y), _| {
+            let (xu, yu) = (x as usize, y as usize);
+            !(xu >= x0 - 1 && xu <= x0 + w && yu >= y0 - 1 && yu <= y0 + h)
+        });
+        for x in x0..x0 + w {
+            for y in y0..y0 + h {
+                g.world.set(x, y, AIR);
+            }
+        }
+    }
+
+    fn simular_agua(g: &mut Game, passos: usize, fx: i32, fy: i32) {
+        for _ in 0..passos {
+            g.world.update_liquids(1.0 / 30.0, fx, fy);
+        }
+    }
+
+    #[test]
+    fn agua_flui_apos_minerar_bloco() {
+        let mut g = new_game(2024);
+        g.npcs.clear();
+        g.enemies.clear();
+        let (x0, y0, w, h) = (100usize, 180usize, 18usize, 12usize);
+        caixa_isolada(&mut g, x0, y0, w, h);
+        let yf = y0 + h - 1; // última linha interna, apoiada no piso de pedra
+        let xp = x0 + 8; // parede divisória
+        for y in yf - 6..=yf {
+            g.world.set(xp, y, STONE);
+        }
+        // reservatório cheio à esquerda da divisória
+        for x in x0..xp {
+            g.world.set_water(x, yf, WATER_MAX);
+        }
+        let total = g.world.total_water();
+        let fx = (xp as i32) - 2;
+        let fy = (yf as i32) - 2;
+        simular_agua(&mut g, 60, fx, fy);
+        let direita_antes: u32 = (xp + 1..x0 + w).map(|x| g.world.water_level(x, yf) as u32).sum();
+        assert_eq!(direita_antes, 0, "com a divisória intacta a direita fica seca");
+        // minera o bloco de baixo da divisória: a água encontra um novo caminho
+        g.break_tile(xp as i32, yf as i32);
+        assert_eq!(g.world.tile_i(xp as i32, yf as i32), AIR, "bloco minerado");
+        simular_agua(&mut g, 500, fx, fy);
+        assert_eq!(g.world.total_water(), total, "conservação após minerar");
+        let direita_depois: u32 = (xp + 1..x0 + w).map(|x| g.world.water_level(x, yf) as u32).sum();
+        assert!(direita_depois > 0, "água deveria atravessar a passagem aberta");
+        assert!(g.world.water_level(xp, yf) > 0, "a própria passagem recebe água");
+        assert!(g.world.water_level(x0, yf) > 0, "o reservatório continua com água");
+    }
+
+    #[test]
+    fn agua_respeita_blocos_construidos() {
+        let mut g = new_game(2024);
+        g.npcs.clear();
+        g.enemies.clear();
+        let (x0, y0, w, h) = (100usize, 180usize, 14usize, 10usize);
+        caixa_isolada(&mut g, x0, y0, w, h);
+        let yf = y0 + h - 1;
+        let xb = x0 + 8; // bloco que será construído no caminho da água
+        // posiciona o jogador ao alcance, em pé no piso da sala
+        let piso = (yf + 1) as f32 * TILE;
+        g.player.x = (x0 as f32 + 4.5) * TILE - PW * 0.5;
+        g.player.y = piso - PH - 0.01;
+        g.player.vx = 0.0;
+        g.player.vy = 0.0;
+        g.player.on_ground = true;
+        g.inv.slots = vec![None; crate::inventory::SLOTS];
+        g.inv.add(&g.data, "stone", 1);
+        let def = g.data.item("stone").cloned().expect("item pedra");
+        g.try_place((xb as f32 + 0.5) * TILE, (yf as f32 + 0.5) * TILE, &def);
+        assert_eq!(g.world.tile_i(xb as i32, yf as i32), STONE, "bloco construído pelo jogador");
+        assert_eq!(g.inv.count("stone"), 0, "bloco consumido do inventário");
+        // água no lado esquerdo, restrita pelo bloco recém-construído
+        g.world.set_water(x0 + 1, yf, WATER_MAX);
+        g.world.set_water(x0 + 2, yf, WATER_MAX);
+        let total = g.world.total_water();
+        simular_agua(&mut g, 700, (x0 + 4) as i32, (yf - 2) as i32);
+        assert_eq!(g.world.total_water(), total, "conservação com bloco construído");
+        assert_eq!(g.world.tile_i(xb as i32, yf as i32), STONE, "bloco permanece sólido");
+        assert!(g.world.water_level(xb - 1, yf) > 0, "água se acumula de encontro ao bloco");
+        for x in xb..x0 + w {
+            for y in y0..=yf {
+                assert_eq!(g.world.water_level(x, y), 0, "água não pode atravessar o bloco em ({x},{y})");
+            }
+        }
+    }
+
 }

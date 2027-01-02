@@ -187,6 +187,9 @@ enum CapStage {
     MinePrep,
     AltarPrep,
     BossPrep,
+    AguaPrep,
+    AguaFluindo,
+    AguaFluxo,
     Done,
 }
 
@@ -230,6 +233,8 @@ struct App {
     last: Instant,
     capture: Option<Capture>,
     capture_controls: Option<Controls>,
+    /// Local (tile x, y) da cena de água na caverna durante o modo de captura.
+    water_demo: Option<(i32, i32)>,
 }
 
 fn make_dialogue(g: &Game, npc_idx: usize) -> Option<Dialogue> {
@@ -250,6 +255,35 @@ fn make_dialogue(g: &Game, npc_idx: usize) -> Option<Dialogue> {
         line: 0,
         char_t: 0.0,
     })
+}
+
+/// Escolhe o baú de caverna usado nas capturas (mesmo critério em todas as cenas).
+fn cave_chest_spot(g: &Game) -> Option<(i32, i32)> {
+    let mut spots: Vec<(i32, i32)> = g
+        .world
+        .chests
+        .keys()
+        .copied()
+        .filter(|&(tx, ty)| {
+            ty > 150
+                && ty < (world::HELL_Y as i32 - 8)
+                && tx > 12
+                && (tx as usize) < g.world.w - 12
+                && g.world.tile_i(tx, ty) == world::CHEST
+        })
+        .collect();
+    spots.sort();
+    if spots.is_empty() {
+        spots = g
+            .world
+            .chests
+            .keys()
+            .copied()
+            .filter(|&(tx, ty)| ty < world::HELL_Y as i32 - 4 && g.world.tile_i(tx, ty) == world::CHEST)
+            .collect();
+        spots.sort();
+    }
+    spots.get(spots.len() / 2).copied()
 }
 
 impl App {
@@ -286,6 +320,7 @@ impl App {
                 after_shot: None,
             }),
             capture_controls: None,
+            water_demo: None,
         };
         app.refresh_worlds();
         app
@@ -856,6 +891,121 @@ impl App {
                     }
                 }
             }
+            CapStage::AguaPrep => {
+                // Demonstração em uma caverna real (mesma câmara do baú da
+                // captura 06): reservatório elevado com superfície parcial,
+                // represado por uma parede de pedra que será minerada.
+                self.ui_state.dialogue = None;
+                self.ui_state.inventory_open = false;
+                self.ui_state.pause_open = false;
+                self.ui_state.chest = None;
+                if let Some(g) = self.game.as_mut() {
+                    g.toasts.clear();
+                    g.enemies.clear();
+                    g.boss = None;
+                    g.boss_projs.clear();
+                    let Some((tx, ty)) = cave_chest_spot(g) else { return };
+                    self.water_demo = Some((tx, ty));
+                    let w = g.world.w;
+                    let h = g.world.h;
+                    let ok = |x: i32, y: i32| x > 1 && y > 1 && (x as usize) < w - 1 && (y as usize) < h - 1;
+                    // remove o baú e abre a câmara da bacia na caverna real
+                    g.world.chests.remove(&(tx, ty));
+                    for x in tx - 7..=tx + 3 {
+                        for y in ty - 5..=ty {
+                            if ok(x, y) {
+                                g.world.set(x as usize, y as usize, world::AIR);
+                            }
+                        }
+                    }
+                    // piso contínuo e parede esquerda: a bacia é selada em
+                    // todos os lados para a água não escoar para cavernas fundas
+                    for x in tx - 8..=tx + 5 {
+                        if ok(x, ty + 1) {
+                            g.world.set(x as usize, (ty + 1) as usize, world::STONE);
+                        }
+                    }
+                    for y in ty - 6..=ty + 1 {
+                        if ok(tx - 8, y) {
+                            g.world.set((tx - 8) as usize, y as usize, world::STONE);
+                        }
+                    }
+                    // reservatório elevado: teto, prateleira e paredes (dique à direita)
+                    for x in tx - 7..=tx - 2 {
+                        if ok(x, ty - 6) {
+                            g.world.set(x as usize, (ty - 6) as usize, world::STONE);
+                        }
+                        if ok(x, ty - 3) {
+                            g.world.set(x as usize, (ty - 3) as usize, world::STONE);
+                        }
+                    }
+                    for y in ty - 6..=ty - 3 {
+                        if ok(tx - 7, y) {
+                            g.world.set((tx - 7) as usize, y as usize, world::STONE);
+                        }
+                        if ok(tx - 2, y) {
+                            g.world.set((tx - 2) as usize, y as usize, world::STONE);
+                        }
+                    }
+                    // coluna de queda livre do dique até a bacia
+                    for y in ty - 5..=ty {
+                        if ok(tx - 1, y) {
+                            g.world.set((tx - 1) as usize, y as usize, world::AIR);
+                        }
+                    }
+                    // degrau seco à direita para o jogador assistir à água passar
+                    for x in tx + 4..=tx + 5 {
+                        if ok(x, ty) {
+                            g.world.set(x as usize, ty as usize, world::STONE);
+                        }
+                        if ok(x, ty + 1) {
+                            g.world.set(x as usize, (ty + 1) as usize, world::STONE);
+                        }
+                    }
+                    // tochas acima do nível da poça (não bloqueiam o escoamento)
+                    for (x, y) in [(tx - 4, ty - 2), (tx + 2, ty - 2)] {
+                        if ok(x, y) {
+                            g.world.set(x as usize, y as usize, world::TORCH);
+                        }
+                    }
+                    // água: camada inferior cheia e superior com quantidade
+                    // parcial (1800 unidades enchem ~64% da bacia de 11 tiles)
+                    for x in tx - 6..=tx - 3 {
+                        if ok(x, ty - 4) {
+                            g.world.set_water(x as usize, (ty - 4) as usize, world::WATER_MAX);
+                        }
+                        if ok(x, ty - 5) {
+                            g.world.set_water(x as usize, (ty - 5) as usize, 195);
+                        }
+                    }
+                    // jogador em cima do degrau, olhando para a água
+                    g.player.x = (tx as f32 + 4.5) * world::TILE - game::PW * 0.5;
+                    g.player.y = ty as f32 * world::TILE - game::PH - 0.05;
+                    g.player.vx = 0.0;
+                    g.player.vy = 0.0;
+                    g.player.facing = -1;
+                    g.player.on_ground = true;
+                    g.player.fall_peak = 0.0;
+                    g.player.invuln = 9999.0;
+                    g.player.dead = false;
+                    g.player.hp = g.player.max_hp as f32;
+                    equip(&mut g.inv.slots, 0, "iron_pickaxe");
+                    g.selected = 0;
+                    g.world.recompute_light();
+                }
+                self.snap_camera(ctx);
+            }
+            CapStage::AguaFluindo => {
+                // Mina o bloco de baixo do dique: a água encontra o caminho,
+                // cai em cascata e se espalha pelo piso da caverna.
+                if let Some((tx, ty)) = self.water_demo {
+                    if let Some(g) = self.game.as_mut() {
+                        g.break_tile(tx - 2, ty - 4);
+                        g.toasts.clear();
+                        g.player.invuln = 9999.0;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -978,7 +1128,24 @@ impl App {
             CapStage::BossPrep => {
                 // chefe no ataque de Raízes com sementes no ar (foto de divulgação)
                 if dt > 0.74 {
-                    request = Some(("12-boss.png", CapStage::Done));
+                    request = Some(("12-boss.png", CapStage::AguaPrep));
+                }
+            }
+            CapStage::AguaPrep => {
+                if dt > 0.5 {
+                    request = Some(("14-agua-antes.png", CapStage::AguaFluindo));
+                }
+            }
+            CapStage::AguaFluindo => {
+                // captura a água no meio do fluxo: cascata ativa e poça se formando
+                if dt > 1.1 {
+                    request = Some(("15-agua-durante.png", CapStage::AguaFluxo));
+                }
+            }
+            CapStage::AguaFluxo => {
+                // deixa a água assentar e captura o resultado final
+                if dt > 2.9 {
+                    request = Some(("16-agua-depois.png", CapStage::Done));
                 }
             }
             CapStage::Done => {
@@ -992,7 +1159,7 @@ impl App {
 
         if let Some((name, after)) = request {
             // as capturas de jogo não devem mostrar avisos antigos (mudanças de NPC etc.)
-            if matches!(name, "02-jogo.png" | "05-inferno.png" | "06-caverna.png" | "08-bau.png" | "09-espada.png" | "10-picareta.png" | "12-boss.png" | "13-estrutura.png") {
+            if matches!(name, "02-jogo.png" | "05-inferno.png" | "06-caverna.png" | "08-bau.png" | "09-espada.png" | "10-picareta.png" | "12-boss.png" | "13-estrutura.png" | "14-agua-antes.png" | "15-agua-durante.png" | "16-agua-depois.png") {
                 if let Some(g) = self.game.as_mut() {
                     g.toasts.clear();
                 }

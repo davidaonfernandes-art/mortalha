@@ -58,6 +58,7 @@ Sua aventura:
   - Árvores têm tronco atravessável: cave a base para derrubar a árvore inteira.
   - Minere minérios, forje barras na fornalha e armas na bigorna.
   - Crie tochas, blocos, poções e armaduras.
+  - A água é simulada por quantidade: cai em cascata, escorre, equaliza níveis, enche poças e respeita paredes. Minere ou construa para abrir, conter ou redirecionar o fluxo.
   - Converse com o Guia; Mercador e Ferreiro se mudam para a vila com o tempo.
   - Use Corações de Vida para aumentar sua vida máxima (até 400).
   - Colete baús espalhados pelo mundo.

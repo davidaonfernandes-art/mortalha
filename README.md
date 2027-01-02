@@ -2,7 +2,7 @@
 
 **Mortalha** é um jogo de aventura e sobrevivência 2D em pixel art, inspirado em Terraria: cave, construa, forje, converse com NPCs e desça até o Inferno. O projeto é feito em **Rust + Lua** e publicado inteiro aqui no GitHub — o launcher baixa e instala cada atualização diretamente das *Releases* deste repositório.
 
-> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.14** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
+> **Estado atual:** o **Mortalha Launcher 0.2.0** e o jogo **Mortalha 0.3.15** estão publicados para **Linux x64 e Windows x64**. O launcher baixa, verifica e instala o jogo direto das releases `v0.x.0` deste repositório.
 
 | Início | Novidades | Configurações |
 | --- | --- | --- |
@@ -12,13 +12,14 @@
 | --- | --- |
 | ![Atualizando](docs/screenshots/atualizando.png) | ![Pronto para jogar](docs/screenshots/pronto-para-jogar.png) |
 
-## O jogo — Mortalha 0.3.14
+## O jogo — Mortalha 0.3.15
 
 ![Mundo](docs/screenshots/jogo-mundo.png)
 
 Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel art, com mundo gerado por semente. Você já pode:
 
 - **Explorar um mundo gigante**: 6000 x 480 blocos (6x mais largo que antes), com floresta, deserto, neve, cavernas, minérios, água, lava e o **Inferno** no subsolo (com torres de obsidiana, baús e demônios). Mundos salvos das versões anteriores (1000 x 480) são encaixados automaticamente no centro do mapa maior, com jogador, baús e NPCs deslocados junto.
+- **Água de verdade por quantidade (0.3.15)**: cada bloco agora guarda uma quantidade de água (preenchimento parcial) e a simulação física roda em passos fixos: a água **cai em espaços vazios**, forma **cascatas contínuas**, **escapa e se espalha** para os lados quando encontra o piso, **equaliza os níveis** entre blocos vizinhos, **enche depressões e poças** até assentar e **respeita paredes, blocos, tochas e lava** — sem atravessar sólidos, sem sumir e sem se multiplicar. Minerar um bloco ao lado de um reservatório abre caminho para a água escoar; construir blocos contém ou redireciona o fluxo. A renderização desenha a superfície na altura proporcional ao preenchimento, com ondas sutis, brilhos, bordas discretas, transição suave entre tiles e cascatas animadas, e a iluminação subterrânea continua valendo sobre a água. A simulação usa uma fila de **células ativas** (só a água perto do jogador e a que acabou de mudar é atualizada, com limite de células por passo), então grandes reservatórios não pesam no FPS. Os saves guardam a quantidade exata de cada bloco e a simulação continua de onde parou; saves antigos (sem quantidades) continuam carregando. A lava permanece estática nesta versão.
 - **Cavernas orgânicas em três escalas (0.3.14)**: o subsolo foi reformulado por completo: **micro** (rugosidade fina nas paredes), **média** (túneis sinuosos, ramificações, corredores, poços e bolsões) e **macro** (grandes salões e sistemas subterrâneos) geram formas arredondadas e irregulares, sem salas retangulares nem escadas artificiais. Há entradas naturais na superfície, variação por profundidade e bioma (deserto mais aberto, neve mais fechada), conectividade garantida entre os sistemas e preservação de áreas sólidas para minerar e construir. Minérios, água, baús e cristais continuam distribuídos pelo novo relevo, e a câmara do Altar das Raízes integra as aberturas naturais sem bloquear o piso.
 - **Blocos pequenos, no estilo Terraria**: o personagem tem cerca de 1,2 x 2,6 blocos de altura, então a tela mostra uns 51 x 32 blocos e as construções, cavernas e árvores ficam na proporção do Terraria.
 - **Personagem de perfil (estilo Terraria)**: o herói é um esqueleto encapuzado visto **de lado**, virado para a direita (e espelhado para a esquerda), com capuz roxo, rosto de osso, olho vermelho e capa que balança. São **12 quadros animados**: parado (com piscada), andando em 4 quadros (pernas e braços alternando, com balanço do corpo), pulando, caindo, atacando com espada (2 quadros) e minerando com picareta (2 quadros) — o braço acompanha a ferramenta.
@@ -29,7 +30,7 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 - **Inventário livre (estilo Minecraft/Terraria)**: clique para pegar e soltar pilhas, arraste de um espaço para outro, botão direito pega metade ou solta 1 unidade, itens iguais se juntam, itens diferentes trocam de lugar, Shift+clique move entre atalho e mochila e soltar fora do painel joga o item no chão. As teclas 1-0 continuam escolhendo o atalho com o inventário aberto.
 - **Seletor de mundos**: o menu lista todos os mundos salvos (nome, dia, vida, abates) com botões **Jogar** e **Apagar**, além de **Novo mundo** com nome e semente opcionais. O save principal continua em `world.json.gz` e os demais em `world-2.json.gz`, `world-3.json.gz`...
 - **Mineração e construção** bloco a bloco, com tochas que iluminam na hora (a luz é recalculada assim que um bloco ou tocha muda) e um sistema de luz por tiles (céu, tochas e lava).
-- **Água e árvores consertadas**: a geração de lagos em cavernas não deixa mais água flutuando; ao carregar mundos antigos, água sem apoio é removida em qualquer profundidade, lacunas no tronco das árvores são fechadas e restos de árvore flutuando são limpos. Cortar a base de uma árvore com tronco "quebrado" derruba tudo.
+- **Mundos antigos e árvores**: ao carregar mundos anteriores à 0.3.15 (sem quantidades de água), água flutuante é removida em qualquer profundidade, lacunas no tronco das árvores são fechadas e restos de árvore flutuando são limpos; saves novos preservam a água exatamente onde está. Cortar a base de uma árvore com tronco "quebrado" derruba tudo.
 - **Primeiro chefe: O Arauto das Raízes**: uma criatura grande, mas não gigantesca, feita de raízes retorcidas, com **um olho vermelho no centro da cabeça**, pequenos **espinhos dourados** e a parte de baixo enterrada no chão. Explore a floresta perto do spawn até encontrar uma **árvore morta com raízes enormes**; desça pelo tronco oco até a câmara subterrânea e ache o **Altar das Raízes**. Junte uma **Semente Antiga** (aparece em baús das cavernas e num baú da própria câmara) e pressione **E** no altar para despertá-lo. Ataques: **Raízes** irrompem do chão (com aviso antes), **Investida** avança na horizontal e o deixa atordoado se bater na parede, **Sementes** disparam em arco e **Fúria** deixa tudo mais rápido, forte e numeroso com pouca vida. A luta acontece no mundo real, sem arena fechada: dá para construir plataformas, tochas e abrigos de madeira antes de invocá-lo. Recompensas: **Madeira Corrompida** (bloco), **Núcleo de Raiz**, **Essência de Raiz**, o acessório **Coração de Raiz** (clique esquerdo para equipar: +1 bloco de alcance e +12% de velocidade) e a receita da **Lâmina das Raízes** na bancada (6 Madeira Corrompida + 2 Essência de Raiz + 1 Núcleo de Raiz). Por enquanto o chefe é opcional; no futuro será necessário para avançar na progressão.
 - **Semente Antiga nos baús comuns de caverna em mundos antigos**: saves anteriores à 0.3.9 não tinham a semente nos baús normais das cavernas. Ao carregar um mundo assim pela primeira vez, os baús subterrâneos existentes são atualizados com a mesma chance de 14% dos mundos novos e pelo menos um baú de caverna recebe uma Semente Antiga (com aviso na tela). Isso acontece uma única vez por mundo e não se repete depois de salvar.
 - **Semente Antiga garantida em mundos antigos**: ao carregar um mundo de versão antiga sem a estrutura do Arauto das Raízes, o altar é construído perto do spawn com um baú ao lado contendo a **Semente Antiga**; se a semente sumir antes de derrotar o chefe, ela é reposta nesse baú ao carregar o mundo. A posição do terreno e dos biomas é recalculada a partir do mapa salvo para o altar aparecer no lugar certo. Uma dica no carregamento indica onde está a semente.
@@ -61,6 +62,10 @@ Mortalha é um jogo 2D de mineração, construção e sobrevivência em pixel ar
 | --- |
 | ![Skins](docs/screenshots/jogo-skins.png) |
 
+| Água represada | Dique minerado: cascata e fluxo | Poça equalizada na bacia |
+| --- | --- | --- |
+| ![Água antes](docs/screenshots/jogo-agua-antes.png) | ![Água durante](docs/screenshots/jogo-agua-durante.png) | ![Água depois](docs/screenshots/jogo-agua-depois.png) |
+
 ### Cavernas: antes e depois (semente 2024)
 
 Mesma semente e mesma área perto do spawn: o gerador antigo (0.3.13) fazia uma rede uniforme de bolhas e túneis finos; o novo (0.3.14) combina salões macro, túneis curvos com ramificações e micro irregularidade nas paredes, mantendo grandes maciços de pedra para mineração.
@@ -68,6 +73,12 @@ Mesma semente e mesma área perto do spawn: o gerador antigo (0.3.13) fazia uma 
 ![Cavernas: antes e depois](docs/screenshots/cavernas-antes-depois-2024.png)
 
 ![Cavernas: mapa completo antes e depois](docs/screenshots/cavernas-mapa-completo-antes-depois-2024.png)
+
+### Água: antes, durante e depois (semente 2024)
+
+Na mesma caverna real da semente 2024: à esquerda, o reservatório elevado com superfície parcial represado por um dique de pedra; no centro, o bloco de baixo do dique é minerado e a água despenca em cascata até o piso; à direita, a água termina de equalizar e forma uma poça estável na bacia, sem vazar nem se perder.
+
+![Água: antes, durante e depois](docs/screenshots/agua-antes-durante-depois-2024.png)
 
 ### Controles
 
@@ -83,7 +94,7 @@ Mesma semente e mesma área perto do spawn: o gerador antigo (0.3.13) fazia uma 
 | Salvar rapidamente | `F5` |
 | Pausar / fechar janela | `Esc` |
 
-O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido) e as skins importadas ficam na pasta `skins/` ao lado do save. Saves da 0.1.x (formato antigo, anterior à 0.2.0) são guardados como `world-antigo.json.gz`; os mundos 1000 x 480 das versões 0.2.x–0.3.7 são carregados normalmente e ampliados para o centro do novo mundo de 6000 x 480. Saves anteriores à 0.3.9 ganham automaticamente a estrutura do Arauto das Raízes ao carregar (e mundos antigos sem a Semente Antiga recebem uma no baú ao lado do altar, com aviso ao carregar); o acessório único equipado em saves antigos passa para o primeiro espaço de acessório.
+O jogo é um executável único (dados do jogo em Lua e arte pixel art procedural embutidos no binário); não precisa instalar nada além dele. O save fica em `~/.local/share/mortalha/save/world.json.gz` (ou em `$MORTALHA_SAVE_DIR`, se definido) e as skins importadas ficam na pasta `skins/` ao lado do save. Saves da 0.1.x (formato antigo, anterior à 0.2.0) são guardados como `world-antigo.json.gz`; os mundos 1000 x 480 das versões 0.2.x–0.3.7 são carregados normalmente e ampliados para o centro do novo mundo de 6000 x 480. A partir da 0.3.15 o save guarda a quantidade exata de água em cada bloco; saves anteriores continuam compatíveis (cada bloco de água antigo vira um bloco cheio e a limpeza legada de água flutuante é mantida). Saves anteriores à 0.3.9 ganham automaticamente a estrutura do Arauto das Raízes ao carregar (e mundos antigos sem a Semente Antiga recebem uma no baú ao lado do altar, com aviso ao carregar); o acessório único equipado em saves antigos passa para o primeiro espaço de acessório.
 
 ```bash
 mortalha                    # abre o jogo pela interface do launcher
@@ -197,13 +208,13 @@ game/                     Mortalha (Rust + Lua)
   lua/data.lua            configuração, 44 itens, 21 receitas, 4 NPCs e textos
   src/main.rs             linha de comando, loop do app, captura automática
   src/game.rs             simulação: jogador, física, NPCs, inimigos, criação
-  src/world.rs            geração do mundo (biomas, cavernas, minérios, árvores, Inferno) e luz
+  src/world.rs            geração do mundo (biomas, cavernas, minérios, árvores, Inferno), luz e simulação de água por quantidade
   src/inventory.rs        inventário, pilhas e receitas
   src/data.rs             carrega o data.lua via mlua
   src/sprites.rs          arte pixel art procedural (tiles, personagens, itens) e atlas
-  src/render.rs           céu, tiles, luz, partículas, jogador, inimigos
+  src/render.rs           céu, tiles, água procedural (superfície e cascatas), luz, partículas, jogador, inimigos
   src/ui.rs               menu, HUD, inventário/criação, diálogo, pausa
-  src/save.rs             save em gzip (RLE dos tiles + JSON)
+  src/save.rs             save em gzip (RLE dos tiles e da água + JSON)
   src/theme.rs            fontes e paleta
   assets/fonts, assets/licenses
 tools/
@@ -231,7 +242,7 @@ Testes do jogo:
 
 ```bash
 cd game
-cargo test                   # 59 testes: dados, mundo, inventário, jogo, save, sprites
+cargo test                   # 68 testes: dados, mundo, água, inventário, jogo, save, sprites
 cargo build --release        # binário em target/release/mortalha
 ```
 
